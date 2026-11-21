@@ -1,0 +1,23 @@
+{
+ "name": "hdrl_ppo",
+ "args": {
+  "name": "hdrl_ppo",
+  "mode": "hdrl",
+  "algo": "ppo",
+  "iters": 1200,
+  "seed": 3,
+  "n_envs": 32,
+  "hidden": 256,
+  "lr": 0.0003,
+  "lr_llc": 0.0006,
+  "lr_final_frac": 0.3,
+  "ent": 0.001,
+  "sep_adv": 1,
+  "gamma_llc": 0.3,
+  "no_stop": false
+ },
+ "best_iter": 1103,
+ "best_smooth": 5.468309895833334,
+ "last_iter": 1199,
+ "reason": "completed"
+}

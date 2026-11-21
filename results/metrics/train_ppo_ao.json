@@ -1,0 +1,23 @@
+{
+ "name": "ppo_ao",
+ "args": {
+  "name": "ppo_ao",
+  "mode": "ao",
+  "algo": "ppo",
+  "iters": 300,
+  "seed": 3,
+  "n_envs": 32,
+  "hidden": 256,
+  "lr": 0.0003,
+  "lr_llc": 0.0006,
+  "lr_final_frac": 1.0,
+  "ent": 0.001,
+  "sep_adv": 0,
+  "gamma_llc": 0.3,
+  "no_stop": false
+ },
+ "best_iter": 246,
+ "best_smooth": 4.624958333333333,
+ "last_iter": 299,
+ "reason": "completed"
+}

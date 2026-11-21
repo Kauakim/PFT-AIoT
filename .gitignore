@@ -1,0 +1,29 @@
+# secrets
+.env
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# heavy / regenerable training outputs
+results/checkpoints/*
+results/histories/*
+results/logs/*
+!results/checkpoints/.gitkeep
+!results/histories/.gitkeep
+!results/logs/.gitkeep
+
+# scratch experiments
+exp/
+_exp/
+*.tmp
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,23 @@
+{
+ "name": "hdrl_a2c",
+ "args": {
+  "name": "hdrl_a2c",
+  "mode": "hdrl",
+  "algo": "a2c",
+  "iters": 1200,
+  "seed": 3,
+  "n_envs": 32,
+  "hidden": 256,
+  "lr": 0.0003,
+  "lr_llc": 0.0006,
+  "lr_final_frac": 0.3,
+  "ent": 0.001,
+  "sep_adv": 1,
+  "gamma_llc": 0.3,
+  "no_stop": false
+ },
+ "best_iter": 1158,
+ "best_smooth": 6.846333333333334,
+ "last_iter": 1199,
+ "reason": "completed"
+}
