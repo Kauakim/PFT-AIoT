@@ -129,3 +129,33 @@ O HDRL-PPO passou de 6,3 para 5,46 de AoI. Mudanças (em `src/aoi/ppo.py`, ativa
 - Adaptar canal e estado para os dispositivos do 3GPP (Device 1, 2a, 2b) e acesso disparado pelo leitor.
 - Implementar SAC/TD3 se precisar das mesmas curvas do artigo.
 - Retreinar o RL por ponto das varreduras da Fig. 4 e variar K, N e Pc no treino.
+
+## 9. Segunda implementação: `aoi_hdrl/` (PyTorch)
+Outra reimplementação do mesmo artigo, independente de `src/aoi/`, com um script por modelo, em código corrido:
+
+| Arquivo | Conteúdo |
+|---|---|
+| `aoi_hdrl/desafio_aiot.py` | HDRL-PPO com melhorias: early-stop por KL no LLC e recompensa de alinhamento das fases |
+| `aoi_hdrl/base_artigo.py` | mesmo modelo sem as melhorias (linha de base) |
+| `aoi_hdrl/results/` | log e curva de um treino de 600 episódios do modelo **sem** melhorias |
+
+```bash
+pip install torch                           # além do requirements.txt
+cd aoi_hdrl
+python desafio_aiot.py --test               # testes das equações
+python desafio_aiot.py --episodes 1000 --out results_melhorado
+python base_artigo.py --episodes 1000       # saídas em results_base/
+```
+`python desafio_aiot.py -h` lista as opções.
+
+Resultados (K = 3, N = 16, Pc = 1 W, 20 episódios de avaliação determinística):
+
+| Modelo | AoI média |
+|---|---|
+| Random | 10,55 |
+| Sem melhorias | 9,77 |
+| Com melhorias (1000 episódios, média de 3 seeds) | 6,31 |
+
+**Não compare com a tabela da seção 5:** geometria, ruído, pacote e energia são diferentes. Outra diferença é a
+observação do LLC: aqui ele não vê o canal do slot, só o estado, a decisão do HLC e as fases anteriores; em `src/aoi/`
+ele recebe as fases e magnitudes do canal em cascata por elemento.
