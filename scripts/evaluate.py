@@ -1,129 +1,554 @@
 #!/usr/bin/env python3
-"""Evaluate trained agents + benchmarks and produce tables / figures.
-    python scripts/evaluate.py                       # default agents, everything
-    python scripts/evaluate.py --agents hdrl_ppo ppo_ao --skip-sweeps
-Reads results/checkpoints and results/histories; writes results/metrics and results/figures."""
-import sys, argparse, pickle, json, time
+"""Evaluate all trained HDRL agents & benchmarks and reproduce Figures 2, 3, 4 and the B_max table.
+
+Supports:
+  - Multi-seed aggregation (mean +/- std in table + shaded confidence bands in Fig. 3)
+  - Retrained HDRL-PPO per sweep configuration for Fig. 4a (d_t), Fig. 4b (N), and Fig. 4c (K)
+    via `--train-sweeps` (or automatic loading if `results/runs/sweep_ppo_*` already exist).
+
+Examples:
+    python scripts/evaluate.py --train-sweeps
+    python scripts/evaluate.py --seeds 1 2 3
+    python scripts/evaluate.py --skip-latency --skip-sweeps
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
 from dataclasses import replace
 from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import numpy as np
-import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from aoi import config
-from aoi.env import BackComEnv
-from aoi.baselines import policy_random, policy_exhaustive, rollout
-from aoi.ppo import Agent
+from aoi.agents import StopConfig, create_agent
+from aoi.baselines import policy_exhaustive, policy_random, rollout
+from aoi.checkpoint import load_checkpoint
+from aoi.env import BackComEnv, Params
 
-LABELS = {'hdrl_ppo': 'HDRL-PPO (proposed)', 'hdrl_a2c': 'HDRL-A2C', 'ppo_ao': 'PPO-AO'}
-ap = argparse.ArgumentParser()
-ap.add_argument('--agents', nargs='+', default=list(LABELS))
-ap.add_argument('--skip-latency', action='store_true')
-ap.add_argument('--skip-sweeps', action='store_true')
-ap.add_argument('--tag', default='', help='suffix for the output files')
-args = ap.parse_args()
-res = config.results_dir(); p0 = config.make_params(); sfx = f'_{args.tag}' if args.tag else ''
+DEFAULT_RUNS = ["hdrl_ppo", "ppo_ao", "hdrl_sac", "hdrl_td3", "hdrl_a2c"]
+LABELS = {
+    "hdrl_ppo": "HDRL-PPO (proposed)",
+    "ppo_ao": "PPO-AO",
+    "hdrl_sac": "HDRL-SAC",
+    "hdrl_td3": "HDRL-TD3",
+    "hdrl_a2c": "HDRL-A2C",
+}
+COLORS = {
+    "hdrl_ppo": "#d62728",
+    "ppo_ao": "#e377c2",
+    "hdrl_sac": "#ff7f0e",
+    "hdrl_td3": "#2ca02c",
+    "hdrl_a2c": "#1f77b4",
+}
 
 
-def evaluate(params, policy, E=64, reps=2, seed=100):
-    out = []
+def eval_policy(params: Params, policy, device: torch.device, E: int = 128, reps: int = 2, seed: int = 100) -> dict:
+    # Ensure evaluation always uses exact fixed Pc (not pc_range randomization)
+    p_eval = replace(params, pc_range=None)
+    outs = []
     for r in range(reps):
-        env = BackComEnv(E=E, params=params, seed=seed + r)
-        out.append(rollout(env, policy, rng=np.random.default_rng(seed + r)))
-    return dict(AoI=float(np.mean([o['AoI'] for o in out])),
-                AoI_zone=np.mean([o['AoI_zone'] for o in out], 0).tolist(),
-                EH=float(np.mean([o['EH'] for o in out])), outage=float(np.mean([o['outage'] for o in out])))
+        env = BackComEnv(E=E, params=p_eval, seed=seed + r, device=device)
+        outs.append(rollout(env, policy))
+    return {
+        "AoI": float(np.mean([o["AoI"] for o in outs])),
+        "AoI_zone": np.mean([o["AoI_zone"] for o in outs], axis=0).tolist(),
+        "EH": float(np.mean([o["EH"] for o in outs])),
+        "outage": float(np.mean([o["outage"] for o in outs])),
+        "succ": float(np.mean([o["succ"] for o in outs])),
+        "overflow_total": float(np.sum([o["overflow_total"] for o in outs])),
+        "align": float(np.mean([o["align"] for o in outs])),
+    }
 
 
-# ------------------------------------------------------------------ table + Fig. 3
-agents, hist, info = {}, {}, {}
-for name in args.agents:
-    ck = res / 'checkpoints' / f'{name}.pkl'
-    if not ck.exists():
-        print('missing checkpoint', ck); continue
-    agents[name] = pickle.load(open(ck, 'rb'))['agent']
-    hist[name] = np.load(res / 'histories' / f'{name}.npy')
-    jf = res / 'metrics' / f'train_{name}.json'
-    info[name] = json.load(open(jf)) if jf.exists() else {}
-label = lambda n: LABELS.get(n, n)
+def aggregate_seed_evals(evals: list[dict]) -> dict:
+    """Aggregate evaluation dicts across 1 or more random seeds."""
+    aois = [e["AoI"] for e in evals]
+    zones = np.asarray([e["AoI_zone"] for e in evals], dtype=np.float64)
+    return {
+        "n_seeds": len(evals),
+        "AoI": float(np.mean(aois)),
+        "AoI_std": float(np.std(aois)),
+        "AoI_zone": np.mean(zones, axis=0).tolist(),
+        "AoI_zone_std": np.std(zones, axis=0).tolist(),
+        "EH": float(np.mean([e["EH"] for e in evals])),
+        "outage": float(np.mean([e["outage"] for e in evals])),
+        "succ": float(np.mean([e["succ"] for e in evals])),
+        "overflow_total": float(np.sum([e["overflow_total"] for e in evals])),
+        "align": float(np.mean([e["align"] for e in evals])),
+    }
 
-table = {}
-for name, ag in agents.items():
-    table[label(name)] = evaluate(p0, lambda e, r, ag=ag: ag.policy(False)(e, r))
-    table[label(name) + ' [deterministic]'] = evaluate(p0, lambda e, r, ag=ag: ag.policy(True)(e, r))
-table['Random'] = evaluate(p0, policy_random)
-table['Exhaustive'] = evaluate(p0, policy_exhaustive)
-results = dict(table=table, train={n: info[n] for n in info})
-print(f"{'method':40s} AoI   r_k   t_k   EH(J)     outage")
-for k, v in table.items():
-    print(f"{k:40s} {v['AoI']:.2f}  {v['AoI_zone'][0]:.2f}  {v['AoI_zone'][1]:.2f}  {v['EH']:.2e}  {v['outage']:.2f}")
 
-fig, ax = plt.subplots(figsize=(5.4, 3.5))
-for i, (name, h) in enumerate(hist.items()):
-    sm = np.convolve(h, np.ones(20) / 20, mode='valid')
-    ax.plot(h, color=f'C{i}', alpha=.25, lw=.8); ax.plot(np.arange(19, len(h)), sm, color=f'C{i}', lw=1.4, label=label(name))
-    bi = info[name].get('best_iter', -1)
-    if bi >= 0: ax.plot(bi, h[max(bi - 19, 0):bi + 1].mean(), '*', color=f'C{i}', ms=9, mec='k')
-ax.axhline(table['Random']['AoI'], color='purple', ls='--', label='Random')
-ax.axhline(table['Exhaustive']['AoI'], color='k', ls=':', label='Exhaustive')
-ax.set_xlabel('Training iteration (32 episodes each)'); ax.set_ylabel('Average AoI')
-ax.set_title('stars: restored best iteration', fontsize=8); ax.legend(fontsize=7); ax.grid(alpha=.3)
-fig.tight_layout(); fig.savefig(res / 'figures' / f'fig3_convergence{sfx}.png', dpi=160); plt.close(fig)
+def discover_seed_dirs(runs_root: Path, base_name: str, seeds: list[int] | None) -> list[Path]:
+    """Find run directories for `base_name` across explicit `--seeds` or auto-discovered `<name>_s*`."""
+    dirs: list[Path] = []
+    if seeds:
+        for s in seeds:
+            cand_s = runs_root / f"{base_name}_s{s}"
+            if cand_s.exists() and (cand_s / "checkpoint_best.pt").exists():
+                dirs.append(cand_s)
+        if not dirs and len(seeds) == 1:
+            cand = runs_root / base_name
+            if cand.exists() and (cand / "checkpoint_best.pt").exists():
+                dirs.append(cand)
+        return dirs
 
-# ------------------------------------------------------------------ Fig. 2 latency
-if not args.skip_latency:
-    def latency(fn, env, n=60):
-        ts = []
-        for _ in range(n):
-            s = env.observe(); t = time.perf_counter(); fn(env, s); ts.append((time.perf_counter() - t) * 1e3)
-            env.step(*fn(env, s))
-        return float(np.median(ts))
-    lat = {}
-    sweeps = [('K', [2, 4, 6, 8, 10]), ('N', [16, 32, 64, 96, 128])]
-    for sweep, vals in sweeps:
-        for v in vals:
-            p = replace(p0, K=v) if sweep == 'K' else replace(p0, N=v)
-            env = BackComEnv(E=1, params=p, seed=0); env.reset()
-            ag = Agent(env, 'hdrl', nh=256, seed=0); ao = Agent(env, 'ao', nh=256, seed=0); rng = np.random.default_rng(0)
-            lat[(sweep, v)] = dict(HDRL=latency(lambda e, s: ag.act(s, True)['exec'], env),
-                                   PPO_AO=latency(lambda e, s: ao.act(s, True)['exec'], env),
-                                   Random=latency(lambda e, s: policy_random(e, rng), env),
-                                   Exhaustive=latency(lambda e, s: policy_exhaustive(e), env, n=15))
-    results['latency_ms'] = {f'{a}={b}': v for (a, b), v in lat.items()}
-    fig, axs = plt.subplots(1, 2, figsize=(7, 3.2), sharey=True)
-    for ax, (sw, vals) in zip(axs, sweeps):
-        for m in ['HDRL', 'PPO_AO', 'Random', 'Exhaustive']:
-            ax.semilogy(vals, [lat[(sw, v)][m] for v in vals], marker='o', ms=3, label=m)
-        ax.set_xlabel('BSN pairs K' if sw == 'K' else 'STAR-RIS elements N'); ax.grid(alpha=.3, which='both')
-    axs[0].set_ylabel('Median decision latency (ms)'); axs[0].legend(fontsize=7)
-    fig.tight_layout(); fig.savefig(res / 'figures' / f'fig2_latency{sfx}.png', dpi=160); plt.close(fig)
+    # Auto-discover `<base_name>_s*` first; fallback to `<base_name>`
+    seeded = sorted(
+        d for d in runs_root.glob(f"{base_name}_s*") if d.is_dir() and (d / "checkpoint_best.pt").exists()
+    )
+    if seeded:
+        return seeded
+    single = runs_root / base_name
+    if single.exists() and (single / "checkpoint_best.pt").exists():
+        return [single]
+    return []
 
-# ------------------------------------------------------- Fig. 4 sweeps (model-based)
-if not args.skip_sweeps:
-    Pcs = [0.10, 0.14, 0.18, 0.22, 0.26]
-    f4a = {dt: [evaluate(replace(p0, Pc=P, d_t=dt), policy_exhaustive, E=48, reps=1) for P in Pcs] for dt in [4.0, 8.0, 12.0]}
-    f4b = {N: [evaluate(replace(p0, Pc=P, N=N), policy_exhaustive, E=48, reps=1) for P in Pcs] for N in [16, 32, 64]}
-    f4c = {K: dict(Exhaustive=evaluate(replace(p0, K=K), policy_exhaustive, E=48, reps=1),
-                   Random=evaluate(replace(p0, K=K), policy_random, E=48, reps=1)) for K in [3, 4, 5, 6]}
-    results.update(fig4a={str(k): v for k, v in f4a.items()}, fig4b={str(k): v for k, v in f4b.items()},
-                   fig4c={str(k): v for k, v in f4c.items()})
-    fig, axs = plt.subplots(1, 3, figsize=(11, 3.3))
-    ax = axs[0]; ax2 = ax.twinx()
-    for dt, c in zip(f4a, ['C0', 'C1', 'C2']):
-        ax.plot(Pcs, [r['AoI_zone'][1] for r in f4a[dt]], c + '-o', ms=3, label=f'AoI t_k, d_t={dt:g} m')
-        ax2.plot(Pcs, [r['EH'] for r in f4a[dt]], c + ':^', ms=3)
-    ax.set_xlabel('CE transmit power Pc (W)'); ax.set_ylabel('AoI of t_k'); ax2.set_ylabel('Average EH per slot (J), dotted'); ax.legend(fontsize=6)
-    ax = axs[1]; ax2 = ax.twinx(); w = 0.008
-    for i, N in enumerate(f4b):
-        ax.bar(np.array(Pcs) + (i - 1) * w, [r['AoI'] for r in f4b[N]], w, label=f'N={N}')
-    ax2.plot(Pcs, [r['EH'] for r in f4b[16]], 'k-o', ms=3)
-    ax.set_xlabel('Pc (W)'); ax.set_ylabel('Average AoI'); ax2.set_ylabel('Average EH (J)'); ax.legend(fontsize=6)
-    ax = axs[2]; Ks = list(f4c); x = np.arange(len(Ks))
-    ax.bar(x - .2, [f4c[k]['Exhaustive']['AoI_zone'][0] for k in Ks], .2, label='Exhaustive r_k')
-    ax.bar(x, [f4c[k]['Exhaustive']['AoI_zone'][1] for k in Ks], .2, label='Exhaustive t_k')
-    ax.plot(x, [f4c[k]['Random']['AoI'] for k in Ks], 'k-o', ms=3, label='Random (overall)')
-    ax.set_xticks(x); ax.set_xticklabels(Ks); ax.set_xlabel('BSN pairs K'); ax.set_ylabel('AoI'); ax.legend(fontsize=6)
-    for a in axs: a.grid(alpha=.3)
-    fig.tight_layout(); fig.savefig(res / 'figures' / f'fig4_sweeps{sfx}.png', dpi=160); plt.close(fig)
 
-json.dump(results, open(res / 'metrics' / f'results{sfx}.json', 'w'), indent=1)
-print('saved metrics and figures in', res)
+def _params_compatible(ck_p: Params, target_p: Params) -> bool:
+    """Check whether a saved checkpoint matches the active physical calibration."""
+    return (
+        ck_p.K == target_p.K
+        and ck_p.N == target_p.N
+        and abs(ck_p.d_t - target_p.d_t) < 1e-6
+        and abs(ck_p.pl0_db - target_p.pl0_db) < 1e-6
+        and abs(ck_p.L_bits - target_p.L_bits) < 1.0
+        and ck_p.mdp_mode == target_p.mdp_mode
+    )
+
+
+def ensure_sweep_ppo(
+    run_name: str,
+    params: Params,
+    device: torch.device,
+    train_if_missing: bool,
+    iters: int,
+    n_envs: int = 256,
+    seed: int = 3,
+    checkpoint_every: int = 0,
+):
+    """Load or train a dedicated HDRL-PPO checkpoint for a Fig. 4 sweep point.
+    Automatically retrains if `train_if_missing` is True and the saved checkpoint
+    belongs to an older physical calibration.
+    """
+    rdir = config.results_dir() / "runs" / run_name
+    ck = rdir / "checkpoint_best.pt"
+    need_train = not ck.exists()
+    if ck.exists():
+        ag_loaded, ck_p, _ = load_checkpoint(ck, device=device)
+        if _params_compatible(ck_p, params):
+            return ag_loaded
+        if train_if_missing:
+            print(f"  [sweep-retrain] {run_name} has outdated Params; retraining...", flush=True)
+            need_train = True
+        else:
+            print(f"  [warn] {run_name} Params differ from current env; ignoring stale checkpoint.", flush=True)
+            return None
+
+    if need_train and train_if_missing:
+        print(
+            f"  [sweep-train] {run_name} (K={params.K}, N={params.N}, d_t={params.d_t}, "
+            f"pc_range={params.pc_range or params.Pc}, iters={iters})...",
+            flush=True,
+        )
+        env_s = BackComEnv(E=n_envs, params=params, seed=11, device=device)
+        ag_s = create_agent(
+            "ppo", env_s, hidden=256, seed=seed, lr=3e-4, lr_llc=1.2e-3,
+            epochs=4, minibatch=1024, sep_adv=True, llc_mix=0.25,
+        )
+        ag_s.train(
+            iters=iters,
+            run_dir=rdir,
+            log_every=max(25, iters // 4),
+            save_every=checkpoint_every,
+            stop=StopConfig(enabled=True, plateau_patience=120),
+        )
+        ag_loaded, _, _ = load_checkpoint(ck, device=device)
+        return ag_loaded
+    return None
+
+
+def measure_latency_ms(fn, env: BackComEnv, n_warmup: int = 10, n_runs: int = 60) -> float:
+    is_cuda = env.device.type == "cuda"
+    for _ in range(n_warmup):
+        s = env.observe()
+        act = fn(env, s)
+        env.step(*act)
+    if is_cuda:
+        torch.cuda.synchronize(env.device)
+
+    ts = []
+    for _ in range(n_runs):
+        s = env.observe()
+        if is_cuda:
+            torch.cuda.synchronize(env.device)
+        t0 = time.perf_counter()
+        act = fn(env, s)
+        if is_cuda:
+            torch.cuda.synchronize(env.device)
+        ts.append((time.perf_counter() - t0) * 1e3)
+        env.step(*act)
+    return float(np.median(ts))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--agents", nargs="+", default=DEFAULT_RUNS)
+    ap.add_argument("--seeds", nargs="+", type=int, default=None,
+                    help="Optional list of seeds to aggregate (e.g. --seeds 1 2 3)")
+    ap.add_argument("--device", default=config.get("DEVICE", "auto", str))
+    ap.add_argument("--skip-latency", action="store_true")
+    ap.add_argument("--skip-sweeps", action="store_true")
+    ap.add_argument("--skip-bmax", action="store_true")
+    ap.add_argument("--train-sweeps", action="store_true",
+                    help="Train dedicated HDRL-PPO checkpoints for Fig. 4a (d_t), 4b (N), and 4c (K)")
+    ap.add_argument("--train-fig4c", action="store_true",
+                    help="Train dedicated HDRL-PPO checkpoints for Fig. 4c (K=4,5,6) only")
+    ap.add_argument("--sweep-iters", type=int, default=100)
+    ap.add_argument("--n-envs", type=int, default=config.get("N_ENVS", 256, int))
+    ap.add_argument("--tag", default="", help="Optional suffix for output filenames")
+    args = ap.parse_args()
+
+    device = config.resolve_device(args.device)
+    res = config.results_dir()
+    runs_root = res / "runs"
+    p0 = config.make_params()
+    sfx = f"_{args.tag}" if args.tag else ""
+    print(f"Evaluating on device={device} ({torch.cuda.get_device_name(0) if device.type == 'cuda' else 'CPU'})")
+
+    # ---- Load trained checkpoints (single-seed or multi-seed) -----------------
+    agent_groups: dict[str, list[tuple]] = {}
+    history_groups: dict[str, list[np.ndarray]] = {}
+    summaries: dict[str, list[dict]] = {}
+
+    for name in args.agents:
+        sdirs = discover_seed_dirs(runs_root, name, args.seeds)
+        if not sdirs:
+            print(f"  [skip] no checkpoint found for '{name}'")
+            continue
+        for rdir in sdirs:
+            ck = rdir / "checkpoint_best.pt"
+            ag, ck_params, t_state = load_checkpoint(ck, device=device)
+            if not _params_compatible(ck_params, p0):
+                print(
+                    f"  [warn] '{rdir.name}' was trained with older Params (d_t={ck_params.d_t}, "
+                    f"pl0={ck_params.pl0_db}); re-run `scripts/run_all.py` to refresh!",
+                    flush=True,
+                )
+            agent_groups.setdefault(name, []).append((ag, p0, rdir.name))
+            if (rdir / "history.npz").exists():
+                history_groups.setdefault(name, []).append(np.load(rdir / "history.npz")["aoi"])
+            if (rdir / "summary.json").exists():
+                summaries.setdefault(name, []).append(
+                    json.loads((rdir / "summary.json").read_text(encoding="utf-8"))
+                )
+            else:
+                summaries.setdefault(name, []).append(t_state)
+
+    # ---- 1. Main Comparison Table + Fig. 3 (Convergence with std bands) -------
+    table = {}
+    for name, group in agent_groups.items():
+        lbl = LABELS.get(name, name)
+        det_evals = [eval_policy(ck_p, ag.policy(deterministic=True), device=device) for ag, ck_p, _ in group]
+        sto_evals = [eval_policy(ck_p, ag.policy(deterministic=False), device=device) for ag, ck_p, _ in group]
+        table[lbl] = aggregate_seed_evals(det_evals)
+        table[lbl + " [stochastic]"] = aggregate_seed_evals(sto_evals)
+    table["Random"] = aggregate_seed_evals([eval_policy(p0, policy_random, device=device)])
+    table["Exhaustive"] = aggregate_seed_evals([eval_policy(p0, policy_exhaustive, device=device)])
+
+    print(f"\n{'Method':38s} | {'AoI (mean±std)':>14s} | {'r_k':>5s} | {'t_k':>5s} | {'EH (J)':>9s} | {'Outage':>6s} | {'Align':>5s}")
+    print("-" * 102)
+    for k, v in table.items():
+        aoi_str = f"{v['AoI']:6.3f}±{v['AoI_std']:4.2f}" if v["n_seeds"] > 1 else f"{v['AoI']:6.3f}     "
+        print(
+            f"{k:38s} | {aoi_str:>14s} | {v['AoI_zone'][0]:5.2f} | {v['AoI_zone'][1]:5.2f} | "
+            f"{v['EH']:9.2e} | {v['outage']*100:5.1f}% | {v['align']:5.2f}"
+        )
+
+    results: dict = {"device": str(device), "table": table, "train": summaries}
+
+    # Fig. 3: Convergence across all DRL algorithms + Random + Exhaustive
+    fig, ax = plt.subplots(figsize=(6.6, 4.1))
+    for name, h_list in history_groups.items():
+        lbl = LABELS.get(name, name)
+        c = COLORS.get(name, None)
+        min_len = min(len(h) for h in h_list)
+        arr = np.stack([h[:min_len] for h in h_list], axis=0)  # (S, L)
+        win = min(12, max(1, min_len // 10))
+        kernel = np.ones(win) / win
+        sm_arr = np.stack([np.convolve(row, kernel, mode="valid") for row in arr], axis=0)
+        mean_sm = sm_arr.mean(axis=0)
+        std_sm = sm_arr.std(axis=0)
+        x = np.linspace(0, 50, min_len)
+        x_sm = x[win - 1 :]
+
+        if arr.shape[0] == 1:
+            ax.plot(x, arr[0], color=c, alpha=0.18, lw=0.8)
+            bi = int(summaries.get(name, [{}])[0].get("best_iter", -1))
+            if 0 <= bi < min_len:
+                ax.plot(x[bi], float(np.mean(arr[0][max(bi - win + 1, 0) : bi + 1])), "*", color=c, ms=9, mec="k")
+        else:
+            ax.fill_between(x_sm, mean_sm - std_sm, mean_sm + std_sm, color=c, alpha=0.20)
+            lbl = f"{lbl} ({arr.shape[0]} seeds)"
+        ax.plot(x_sm, mean_sm, color=c, lw=1.9, label=lbl)
+
+    ax.axhline(table["Random"]["AoI"], color="#9467bd", ls="--", lw=1.4, label="Random")
+    ax.axhline(table["Exhaustive"]["AoI"], color="k", ls=":", lw=1.6, label="Exhaustive")
+    ax.set_xlabel("Normalized Training Progress (Episodes)")
+    ax.set_ylabel("Average Age of Information")
+    ax.set_title("Fig. 3: Average AoI Convergence")
+    ax.legend(fontsize=7.5, ncol=2)
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(res / "figures" / f"fig3_convergence{sfx}.png", dpi=180)
+    plt.close(fig)
+
+    # ---- 2. B_max Sensitivity Experiment (Paper Section IV, p. 5) -------------
+    if not args.skip_bmax:
+        print("\n[B_max sensitivity — paper Section IV, p. 5]")
+        eval_pol = (
+            agent_groups["hdrl_ppo"][0][0].policy(deterministic=True)
+            if "hdrl_ppo" in agent_groups
+            else policy_exhaustive
+        )
+        pol_name = "HDRL-PPO" if "hdrl_ppo" in agent_groups else "Exhaustive"
+        b0_r = p0.B0_frac * 1.75e-3
+        b0_t = p0.B0_frac * 1.60e-3
+        bmax_rows = []
+        for br, bt in [(1.75e-3, 1.60e-3), (3.50e-3, 3.20e-3), (7.00e-3, 6.40e-3)]:
+            pb = replace(p0, Bmax_r=br, Bmax_t=bt, B0_fixed_r=b0_r, B0_fixed_t=b0_t)
+            m = eval_policy(pb, eval_pol, device=device, E=128, reps=2, seed=200)
+            row = {"Bmax_r_mJ": br * 1e3, "Bmax_t_mJ": bt * 1e3, **m}
+            bmax_rows.append(row)
+            print(
+                f"  {pol_name} ({br*1e3:.2f}, {bt*1e3:.2f}) mJ -> "
+                f"AoI={m['AoI']:.4f} | outage={m['outage']*100:.2f}% | overflow={m['overflow_total']:.2e}"
+            )
+        aois = [r["AoI"] for r in bmax_rows]
+        max_var = (max(aois) - min(aois)) / min(aois) * 100.0
+        print(f"  Max AoI variation: {max_var:.2f}% (paper: 0.69%)")
+        results["bmax_sensitivity"] = {"policy": pol_name, "max_variation_pct": max_var, "rows": bmax_rows}
+        (res / "metrics" / f"bmax_sensitivity{sfx}.json").write_text(
+            json.dumps(results["bmax_sensitivity"], indent=2), encoding="utf-8"
+        )
+
+    # ---- 3. Fig. 2: Online Decision Latency (All 7 Methods) -------------------
+    if not args.skip_latency:
+        print("\n[Fig. 2: Measuring online decision latency for all 7 methods]")
+        prev_threads = torch.get_num_threads()
+        torch.set_num_threads(1)
+        lat_dev = torch.device("cpu")
+
+        @torch.no_grad()
+        def _online_exhaustive_uncached(e: BackComEnv):
+            from aoi.baselines import aligned_phases, beta_grid_pairs
+            grid = beta_grid_pairs(e.p, e.device, e.dtype)
+            best_sc = -float("inf")
+            best_out = None
+            for k_id in range(e.p.K):
+                kv = torch.full((1,), k_id, device=e.device, dtype=torch.long)
+                th = aligned_phases(e, kv)
+                for g_i in range(grid.shape[0]):
+                    b = grid[g_i : g_i + 1]
+                    o = e.outcome(kv, b, th)
+                    sc = float((o["psi"].float() * (e.A[0, :, k_id] - 1.0)).sum().item())
+                    if sc > best_sc:
+                        best_sc = sc
+                        best_out = (kv, b, th)
+            return best_out
+
+        @torch.no_grad()
+        def _online_ppo_ao_uncached(ag_ao, e: BackComEnv, s: torch.Tensor):
+            from aoi.baselines import aligned_phases, beta_grid_pairs
+            aH, _ = ag_ao.piH.sample(s, deterministic=True)
+            kv = torch.argmax(aH[:, : e.p.K], dim=1)
+            th = aligned_phases(e, kv)
+            grid = beta_grid_pairs(e.p, e.device, e.dtype)
+            best_sc = -float("inf")
+            best_b = grid[0:1]
+            for g_i in range(grid.shape[0]):
+                b = grid[g_i : g_i + 1]
+                o = e.outcome(kv, b, th)
+                sc = float((o["psi"].float() * (e.A[0, :, kv[0]] - 1.0)).sum().item())
+                if sc > best_sc:
+                    best_sc = sc
+                    best_b = b
+            return kv, best_b, th
+
+        lat = {}
+        sweeps = [("K", [2, 4, 6, 8, 10]), ("N", [16, 32, 64, 96, 128])]
+        for sw, vals in sweeps:
+            for v in vals:
+                p_lat = replace(p0, K=v) if sw == "K" else replace(p0, N=v)
+                env_l = BackComEnv(E=1, params=p_lat, seed=0, device=lat_dev)
+                ag_ppo = create_agent("ppo", env_l, hidden=256, seed=0)
+                ag_a2c = create_agent("a2c", env_l, hidden=256, seed=0)
+                ag_sac = create_agent("sac", env_l, hidden=256, seed=0)
+                ag_td3 = create_agent("td3", env_l, hidden=256, seed=0)
+                ag_ao = create_agent("ppo_ao", env_l, hidden=256, seed=0)
+
+                lat[f"{sw}={v}"] = {
+                    "PPO": measure_latency_ms(lambda e, s, a=ag_ppo: a.act_exec(s, True), env_l, n_runs=40),
+                    "A2C": measure_latency_ms(lambda e, s, a=ag_a2c: a.act_exec(s, True), env_l, n_runs=40),
+                    "SAC": measure_latency_ms(lambda e, s, a=ag_sac: a.act_exec(s, True), env_l, n_runs=40),
+                    "TD3": measure_latency_ms(lambda e, s, a=ag_td3: a.act_exec(s, True), env_l, n_runs=40),
+                    "PPO_AO": measure_latency_ms(lambda e, s, a=ag_ao: _online_ppo_ao_uncached(a, e, s), env_l, n_runs=20),
+                    "Random": measure_latency_ms(lambda e, s: policy_random(e), env_l, n_runs=40),
+                    "Exhaustive": measure_latency_ms(lambda e, s: _online_exhaustive_uncached(e), env_l, n_warmup=2, n_runs=10),
+                }
+        torch.set_num_threads(prev_threads)
+        results["latency_ms"] = lat
+        fig, axs = plt.subplots(1, 2, figsize=(8.2, 3.6), sharey=True)
+        for ax, (sw, vals) in zip(axs, sweeps):
+            for m, mk in [
+                ("A2C", "s"), ("PPO", "o"), ("PPO_AO", "^"), ("SAC", "D"),
+                ("TD3", "v"), ("Random", "P"), ("Exhaustive", "x"),
+            ]:
+                ax.semilogy(vals, [lat[f"{sw}={v}"][m] for v in vals], marker=mk, ms=4, lw=1.3, label=m)
+            ax.set_xlabel("Number of BSN pairs, K" if sw == "K" else "STAR-RIS elements, N")
+            ax.grid(alpha=0.3, which="both")
+        axs[0].set_ylabel("Median online latency (ms/decision)")
+        axs[0].legend(fontsize=7, ncol=2)
+        fig.suptitle("Fig. 2: Online Decision Latency Comparison")
+        fig.tight_layout()
+        fig.savefig(res / "figures" / f"fig2_latency{sfx}.png", dpi=180)
+        plt.close(fig)
+
+    # ---- 4. Fig. 4: Performance Sweeps (4a, 4b, 4c) ---------------------------
+    if not args.skip_sweeps:
+        print("\n[Fig. 4: Running performance sweeps (4a, 4b, 4c)]")
+        Pcs = [0.10, 0.14, 0.18, 0.22, 0.26]
+
+        # Fig. 4a: per-d_t HDRL-PPO trained with Pc in [0.10, 0.26] (fallback: Exhaustive)
+        f4a = {}
+        f4a_uses_ppo = True
+        for dt in [4.0, 8.0, 12.0]:
+            ag_dt = ensure_sweep_ppo(
+                f"sweep_ppo_dt{int(dt)}",
+                replace(p0, d_t=dt, pc_range=(0.10, 0.26)),
+                device=device,
+                train_if_missing=args.train_sweeps,
+                iters=args.sweep_iters,
+                n_envs=args.n_envs,
+            )
+            pol_dt = ag_dt.policy(deterministic=True) if ag_dt is not None else policy_exhaustive
+            if ag_dt is None:
+                f4a_uses_ppo = False
+            f4a[dt] = [eval_policy(replace(p0, Pc=P, d_t=dt), pol_dt, device=device, E=128, reps=1) for P in Pcs]
+
+        # Fig. 4b: per-N HDRL-PPO trained with Pc in [0.10, 0.26] (fallback: Exhaustive)
+        f4b = {}
+        f4b_uses_ppo = True
+        for N_val in [16, 32, 64]:
+            ag_n = ensure_sweep_ppo(
+                f"sweep_ppo_N{N_val}",
+                replace(p0, N=N_val, pc_range=(0.10, 0.26)),
+                device=device,
+                train_if_missing=args.train_sweeps,
+                iters=args.sweep_iters + (20 if N_val == 64 else 0),
+                n_envs=args.n_envs,
+            )
+            pol_n = ag_n.policy(deterministic=True) if ag_n is not None else policy_exhaustive
+            if ag_n is None:
+                f4b_uses_ppo = False
+            f4b[N_val] = [eval_policy(replace(p0, Pc=P, N=N_val), pol_n, device=device, E=128, reps=1) for P in Pcs]
+
+        # Fig. 4c: Exhaustive, HDRL-PPO (per K in 3,4,5,6), and Random
+        f4c = {}
+        for K_val in [3, 4, 5, 6]:
+            pk = replace(p0, K=K_val)
+            entry = {
+                "Exhaustive": eval_policy(pk, policy_exhaustive, device=device, E=128, reps=1),
+                "Random": eval_policy(pk, policy_random, device=device, E=128, reps=1),
+            }
+            if K_val == p0.K and "hdrl_ppo" in agent_groups:
+                ag_k = agent_groups["hdrl_ppo"][0][0]
+            else:
+                ag_k = ensure_sweep_ppo(
+                    f"sweep_ppo_K{K_val}",
+                    pk,
+                    device=device,
+                    train_if_missing=(args.train_sweeps or args.train_fig4c),
+                    iters=args.sweep_iters,
+                    n_envs=args.n_envs,
+                )
+            if ag_k is not None:
+                entry["PPO"] = eval_policy(pk, ag_k.policy(deterministic=True), device=device, E=128, reps=1)
+            f4c[K_val] = entry
+
+        results.update(
+            fig4a={"policy": "HDRL-PPO" if f4a_uses_ppo else "Exhaustive", "data": {str(k): v for k, v in f4a.items()}},
+            fig4b={"policy": "HDRL-PPO" if f4b_uses_ppo else "Exhaustive", "data": {str(k): v for k, v in f4b.items()}},
+            fig4c={str(k): v for k, v in f4c.items()},
+        )
+
+        fig, axs = plt.subplots(1, 3, figsize=(12.4, 3.9))
+        # (a)
+        ax = axs[0]
+        ax2 = ax.twinx()
+        src_a = "PPO" if f4a_uses_ppo else "Exh"
+        for dt, c, mk in zip([4.0, 8.0, 12.0], ["#1f77b4", "#ff7f0e", "#d62728"], ["o", "s", "^"]):
+            ax.plot(Pcs, [r["AoI_zone"][1] for r in f4a[dt]], color=c, marker=mk, ms=4, label=f"d_t={dt:g}m (AoI t_k)")
+            ax2.plot(Pcs, [r["EH"] for r in f4a[dt]], color=c, ls=":", marker=mk, ms=3.5, alpha=0.8)
+        ax.set_xlabel("Transmit power, Pc (W)")
+        ax.set_ylabel("Age of information (t_k)")
+        ax2.set_ylabel("Average EH per slot (J), dotted")
+        ax.set_title(f"(a) AoI & EH vs Pc and d_t [{src_a}]")
+        ax.legend(fontsize=6.5)
+
+        # (b)
+        ax = axs[1]
+        ax2 = ax.twinx()
+        src_b = "PPO" if f4b_uses_ppo else "Exh"
+        w = 0.0085
+        for i, N in enumerate([16, 32, 64]):
+            ax.bar(np.array(Pcs) + (i - 1) * w, [r["AoI"] for r in f4b[N]], w, label=f"AoI, N={N}")
+        ax2.plot(Pcs, [r["EH"] for r in f4b[16]], "k-o", ms=4, lw=1.4, label="Average EH")
+        ax.set_xlabel("Transmit power, Pc (W)")
+        ax.set_ylabel("Average AoI")
+        ax2.set_ylabel("Average EH (J)")
+        ax.set_title(f"(b) AoI & EH vs Pc and N [{src_b}]")
+        ax.legend(fontsize=6.5, loc="upper right")
+
+        # (c)
+        ax = axs[2]
+        Ks = list(f4c.keys())
+        x = np.arange(len(Ks))
+        has_ppo = all("PPO" in f4c[k] for k in Ks)
+        if has_ppo:
+            bw = 0.18
+            ax.bar(x - 1.5 * bw, [f4c[k]["Exhaustive"]["AoI_zone"][1] for k in Ks], bw, label="Exhaustive - t_k")
+            ax.bar(x - 0.5 * bw, [f4c[k]["Exhaustive"]["AoI_zone"][0] for k in Ks], bw, label="Exhaustive - r_k")
+            ax.bar(x + 0.5 * bw, [f4c[k]["PPO"]["AoI_zone"][1] for k in Ks], bw, label="PPO - t_k")
+            ax.bar(x + 1.5 * bw, [f4c[k]["PPO"]["AoI_zone"][0] for k in Ks], bw, label="PPO - r_k")
+        else:
+            bw = 0.25
+            ax.bar(x - 0.5 * bw, [f4c[k]["Exhaustive"]["AoI_zone"][1] for k in Ks], bw, label="Exhaustive - t_k")
+            ax.bar(x + 0.5 * bw, [f4c[k]["Exhaustive"]["AoI_zone"][0] for k in Ks], bw, label="Exhaustive - r_k")
+        ax.plot(x, [f4c[k]["Random"]["AoI"] for k in Ks], "k-o", ms=4, lw=1.5, label="Random - Overall")
+        ax.set_xticks(x)
+        ax.set_xticklabels([str(k) for k in Ks])
+        ax.set_xlabel("Number of BSN pairs, K")
+        ax.set_ylabel("Age of information")
+        ax.set_title("(c) Zone-wise AoI vs K")
+        ax.legend(fontsize=6.2)
+
+        for a in axs:
+            a.grid(alpha=0.3)
+        fig.tight_layout()
+        fig.savefig(res / "figures" / f"fig4_sweeps{sfx}.png", dpi=180)
+        plt.close(fig)
+
+    (res / "metrics" / f"results{sfx}.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+    print(f"\nSaved metrics and figures under {res}")
+
+
+if __name__ == "__main__":
+    main()

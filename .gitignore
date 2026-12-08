@@ -1,4 +1,4 @@
-# secrets
+# secrets & local env
 .env
 
 # python
@@ -7,15 +7,14 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
+.pytest_cache/
 .ipynb_checkpoints/
 
-# heavy / regenerable training outputs
-results/checkpoints/*
-results/histories/*
-results/logs/*
-!results/checkpoints/.gitkeep
-!results/histories/.gitkeep
-!results/logs/.gitkeep
+# heavy / regenerable training artifacts (keep summary metrics & figures versioned)
+results/runs/*
+!results/runs/.gitkeep
+!results/metrics/.gitkeep
+!results/figures/.gitkeep
 
 # scratch experiments
 exp/

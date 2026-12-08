@@ -1,109 +1,75 @@
-DIFERENCAS ENTRE ESTA SIMULACAO E A APRESENTADA NO ARTIGO
+PENDENCIAS DA REPLICACAO vs. ARTIGO (Haider et al., IEEE WCL 2026)
+================================================================================
 
 --------------------------------------------------------------------------------
-1. O QUE FOI INVENTADO OU CALIBRADO (Não publicado no artigo)
+0. AVISO DE CONFIANCA: Ancoras numericas NAO verificadas contra o PDF
 --------------------------------------------------------------------------------
+A leitura do PDF falhou na primeira analise (arquivo nao aceito pela
+ferramenta); o texto so foi extraido depois, com pypdf (5 paginas). Varios
+numeros usados para calibrar o ambiente foram atribuidos ao artigo sem
+verificacao e podem ter vindo do README/TODO antigos:
+  - outage ativo ~60% e overflow = 0 nos tres pares de B_max
+  - AoI do HDRL-PPO ~5,0; Exhaustive ~4,3; PPO-AO ~4,6
+  - curva de d_t = 12 m comecando perto de 26 e caindo ate ~15
+  - razoes de latencia 6,34x (PPO-AO) e 92,78x (Exhaustive) vs PPO
+  - variacao de AoI com B_max de 0,69%
+  - dimensoes 27K / 25K+4N e 197.888 MACs (vieram do TODO antigo)
+  - Fig. 1 do artigo e o desenho do cenario, nao um grafico de resultados
+Conclusao: a calibracao atual (Params em src/aoi/env.py) pode estar ajustada a
+alvos errados. Nada abaixo deve ser tratado como "reproducao fiel" ate (1).
 
-[1.1] Parametros fisicos
-      Geometria, path loss, ruido, B, L, tau, E_sen/P_cir/E_sw, A_max, T,
-      bateria inicial e K-factor Rician sao todos assumidos
-      (marcados "ASSUMED" em Params).
-
-[1.2] Calibracao
-      L_bits, d_t, E_sen e B0 foram ajustados ate o AoI cair perto de 5,5.
-      O resultado 5,46 (replica) vs ~5,5 (artigo) mostra que a calibracao
-      funcionou, NAO que o artigo foi validado. Apenas o ordenamento e as
-      tendencias sao comparaveis.
-
-[1.3] Pesos da recompensa
-      wA, wS, wO, wF e wH sao escolhas proprias.
-
-[1.4] Hiperparametros do PPO
-      Taxa de aprendizado, clip, epocas, GAE, entropia e numero de episodios
-      sao escolhas proprias.
-
+[ ] 1. Conferir cada ancora numerica e cada dimensao contra o texto extraido do
+       PDF (pypdf), corrigir o que divergir e recalibrar Params.
 
 --------------------------------------------------------------------------------
-2. ONDE O MODELO DIVERGE DO QUE O ARTIGO DESCREVE
+1. PROBLEMAS ABERTOS NOS RESULTADOS ATUAIS
 --------------------------------------------------------------------------------
+Tabela (3 seeds, K=3, N=16, Pc=0,2 W): Exhaustive 5,42 | PPO-AO 5,64 |
+HDRL-PPO 7,70 | SAC 9,54 | A2C 9,72 | TD3 12,62 | Random 14,65.
 
-[2.1] Recompensa (eq. 13)
-      Artigo:
-        - U_S agrupa seis termos: melhora de AoI, entrega, sucesso, taxa,
-          canal efetivo e pares subatendidos.
-        - C_O inclui o custo de bateria baixa.
-        - C_F inclui as variancias de servico e de escalonamento.
-      Aqui (subconjunto): melhora de AoI, sucesso, canal efetivo, outage,
-      gap entre zonas e starvation.
-      Faltam: termo de taxa, bateria baixa e variancias.
-      O wH separado e uma versao do termo de canal efetivo, que o artigo
-      mistura dentro de U_S.
+[ ] 2. HDRL-PPO ainda longe do PPO-AO/Exhaustive (7,70 vs 5,64/5,42).
+       O LLC alinha so ~73% das fases (PPO-AO e Exhaustive: 100%). Gargalo e
+       o aprendizado do LLC; 160 iteracoes provavelmente nao bastam. Testar
+       mais iteracoes e/ou ajustes de LR, entropia e llc_mix.
 
-[2.2] Dimensoes do estado
-      Artigo: HLC com entrada 27K; LLC com entrada 25K + 4N.
-      Aqui:   HLC com entrada 10K;  LLC com entrada 4N + 6.
-      As features do artigo nao sao conhecidas; o estado aqui e bem mais
-      enxuto e o conteudo e escolha propria.
+[ ] 3. Ablacao contradiz a hipotese de que o estado "fiel" ajuda:
+       Compact 10K (7,20) venceu Proposed Full 27K (8,34), em 120 iteracoes e
+       1 seed. 27K e 25K+4N sao exigencia de fidelidade ao artigo, nao ganho
+       de desempenho. Repetir a ablacao com mais iteracoes e varias seeds
+       (--seeds 1 2 3) antes de concluir qualquer coisa.
+       Observado: sem vantagem separada do LLC (11,93) e sem mistura densa de
+       fase (10,94) pioram bastante; esses dois componentes parecem
+       importantes.
 
-[2.3] Observacao do LLC  (PONTO MAIS SUSPEITO DE FAVORECER A REPLICA)
-      Aqui o LLC recebe fases e magnitudes elemento a elemento do canal em
-      cascata. O artigo atribui ao PPO-AO a vantagem de "element-wise CSI" e
-      fala em observacao "comprimida" para o LLC, o que sugere que o HDRL deles
-      recebe menos informacao que o daqui.
+[ ] 4. SAC e TD3 continuam acima do A2C; no artigo ficam abaixo. TD3 e
+       instavel no inicio (AoI chegou a ~22 na seed 1, outage 88%) e a
+       variancia entre seeds e alta (TD3 +-0,91; SAC +-0,49). Investigar
+       exploracao do TD3, escala do critico e mais iteracoes.
 
-[2.4] Treino HLC/LLC
-      Artigo: um ator-critico por nivel, com "fatores de mistura" fixos na
-      recompensa.
-      Aqui: vantagens separadas por nivel, com critico de horizonte curto
-      (gamma_L = 0,3) para o LLC. Isso levou o HDRL de 6,3 para 5,46, mas e
-      solucao propria, nao reproducao do metodo.
+[ ] 5. Fig. 4b: N=64 aparece pior que N=32 (e N=16 nao e o pior em todos os
+       Pc), o oposto do esperado. Fig. 4c: barras do PPO em t_k bem acima do
+       Exhaustive. Causa provavel: PPO por ponto treinado so 110 iteracoes
+       (130 em N=64), sem convergir, e LLC maior (4N) aprende mais devagar.
+       As curvas da Fig. 4 NAO sao conclusivas ate treinar por mais tempo.
 
-[2.5] Extras nao mencionados no artigo
-      Decaimento linear da taxa de aprendizado, early stopping e restauracao
-      dos melhores pesos.
-
-[2.6] Canais
-      Aqui todos os canais sao redesenhados i.i.d. a cada slot. O artigo so
-      diz que sao constantes dentro do slot e nao informa a correlacao entre
-      slots. O canal f (CE -> BSN) foi tratado como Rician; o texto do artigo
-      e ambiguo nesse ponto.
-
+[ ] 6. Latencia (Fig. 2): PPO-AO e Exhaustive sao medidos com busca sem cache
+       e sem GPU; a ordem (Random < PPO ~ A2C ~ SAC ~ TD3 < PPO-AO <
+       Exhaustive) faz sentido, mas as razoes absolutas nao foram comparadas
+       com as do artigo (depende do item 1).
 
 --------------------------------------------------------------------------------
-3. O QUE ESTA IGUAL
+2. LIMITACOES CONHECIDAS
 --------------------------------------------------------------------------------
-
-- Modelo fisico: equacoes (1) a (7), SIC por maior potencia recebida primeiro,
-  bateria, colheita com (tau - beta*delta0), delta0 = 0,72*tau e AoI saturando
-  em A_max.
-- Valores do artigo: K = 3, N = 16, zeta_r = 0,45, zeta_t = 0,55,
-  beta em [0,25; 0,80], B_max,r e B_max,t, n_beta = 5.
-- Arquitetura: HLC com vetor de prioridade (3K saidas; argmax escolhe o par
-  dominante), LLC com 2N fases, redes com 2 camadas ocultas de 256.
-
+- Parametros fisicos, pesos da recompensa e hiperparametros marcados ASSUMED
+  em env.py sao escolhas nossas; so tendencias e ordem sao comparaveis.
+- Canais i.i.d. entre slots; SIC perfeito; CSI sem erro de estimacao.
+- Fig. 5 (ablacao) e extra nosso, nao existe no artigo.
 
 --------------------------------------------------------------------------------
-4. BENCHMARKS
+3. EXTENSOES FUTURAS (Fora do escopo da replicacao)
 --------------------------------------------------------------------------------
-
-[4.1] SAC e TD3
-      Nao implementados.
-
-[4.2] Exhaustive
-      Aqui: busca gulosa de um passo sobre par x grade de beta, com fases
-      alinhadas em forma fechada. O artigo cita complexidade O(n_beta^2 K^2 N),
-      entao a busca deles pode ser diferente.
-
-[4.3] Ordem dos metodos
-      O artigo diz que o Exhaustive tem o menor AoI. Aqui o PPO-AO (4,59) ficou
-      ligeiramente abaixo do Exhaustive (4,74). A afirmacao anterior de que a
-      ordem batia estava um pouco errada.
-
-[4.4] Latencia
-      Artigo: PPO-AO e Exhaustive custam 6,34x e 92,78x a latencia do PPO.
-      Aqui (NumPy): PPO-AO ~9x; Exhaustive ~20-30x (K = 3 nao medido
-      exatamente). A razao depende da implementacao; nao esperar bater.
-
-[4.5] Figura 4
-      Os sweeps daqui usam o Exhaustive como referencia, sem retreinar o RL a
-      cada ponto, e d_t = 12 m satura em A_max.
+- Dispositivos Ambient IoT 3GPP (Device 1, 2a, 2b), EH nao-linear com
+  saturacao, correlacao temporal de canal e SIC/CSI imperfeitos.
+- Opcional: gerar um diagrama do cenario (equivalente a Fig. 1 do artigo).
+</Content>
+</invoke>
