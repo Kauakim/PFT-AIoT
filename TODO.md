@@ -18,13 +18,16 @@ verificacao e podem ter vindo do README/TODO antigos:
 Conclusao: a calibracao atual (Params em src/aoi/env.py) pode estar ajustada a
 alvos errados. Nada abaixo deve ser tratado como "reproducao fiel" ate (1).
 
-[ ] 1. Conferir cada ancora numerica e cada dimensao contra o texto extraido do
+[x] 1. Conferir cada ancora numerica e cada dimensao contra o texto extraido do
        PDF (pypdf), corrigir o que divergir e recalibrar Params.
+       Feito: ver docs/PARAMETROS.md (secoes 3.10 e 8). Ponto nominal do artigo
+       inferido das figuras: Pc = 0,18 W, d_t = 8 m. Nesse ponto: Random 8,6,
+       HDRL-PPO 5,10, PPO-AO 4,80, Exhaustive 4,69, outage 59%.
 
 --------------------------------------------------------------------------------
 1. PROBLEMAS ABERTOS NOS RESULTADOS ATUAIS
 --------------------------------------------------------------------------------
-Tabela (3 seeds, K=3, N=16, Pc=0,2 W): Exhaustive 5,42 | PPO-AO 5,64 |
+Tabela ANTERIOR a recalibracao (3 seeds, K=3, N=16, Pc=0,2 W): Exhaustive 5,42 | PPO-AO 5,64 |
 HDRL-PPO 7,70 | SAC 9,54 | A2C 9,72 | TD3 12,62 | Random 14,65.
 
 [ ] 2. HDRL-PPO ainda longe do PPO-AO/Exhaustive (7,70 vs 5,64/5,42).
