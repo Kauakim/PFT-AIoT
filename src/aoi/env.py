@@ -14,8 +14,9 @@ Key design points:
     * HLC state dimension  = 27 * K   (matches Section III-B FLOP/MAC analysis)
     * LLC obs dimension    = 25 * K + 4 * N (compressed context + selected-pair phase cues)
     * Complete Eq. (13) reward with all sub-terms named in Section III-A.
-- Supports optional `pc_range=(0.10, 0.26)` per-environment transmit-power randomization
-  so a single trained HDRL-PPO policy generalizes smoothly across the Fig. 4 Pc sweeps.
+- Default `Params` follow the paper; see the origin tags in `Params` and docs/PARAMETROS.md.
+- Beyond the paper (off by default, kept separate): `pc_range=(0.10, 0.26)` per-environment
+  transmit-power randomization for training, and `mdp_mode='compact'`.
 """
 from __future__ import annotations
 
@@ -28,60 +29,76 @@ import torch
 
 @dataclass
 class Params:
-    # ---- Published in the paper ------------------------------------------------
-    K: int = 3                      # Cross-zone BSN pairs
-    N: int = 16                     # STAR-RIS elements
-    zeta_r: float = 0.45            # Energy-splitting coefficient (reflection)
-    zeta_t: float = 0.55            # Energy-splitting coefficient (transmission)
-    beta_min: float = 0.25          # Min BSN reflection coefficient
-    beta_max: float = 0.80          # Max BSN reflection coefficient
-    delta_frac: float = 0.72        # delta_0 = 0.72 * tau
-    Bmax_r: float = 1.75e-3         # J  (paper B_max sweep: 1.75, 3.50, 7.00 mJ)
-    Bmax_t: float = 1.60e-3         # J  (paper B_max sweep: 1.60, 3.20, 6.40 mJ)
-    n_beta: int = 5                 # Reflection-coefficient grid size (5x5)
+    # Origem de cada valor (detalhes e trechos do artigo em docs/PARAMETROS.md):
+    #   [ARTIGO]   publicado no texto do artigo
+    #   [FIGURA]   valor padrão inferido cruzando as Figs. 3, 4a e 4b do artigo
+    #   [CALIBRADO] não publicado; escolhido dentro de uma faixa física e calibrado
+    #              para reproduzir as âncoras do artigo (Random ~9, Exhaustive ~4.5,
+    #              zonas r/t equilibradas, EH ~5.9e-6 J em 0.18 W, outage ~60%)
 
-    # ---- ASSUMED & calibrated to match all paper anchors -----------------------
-    Pc: float = 0.20                # W   CE transmit power (Fig. 4 sweeps 0.10..0.26)
-    pc_range: tuple[float, float] | None = None  # Optional (pc_min, pc_max) randomization for sweep training
-    tau: float = 1.0                # s   slot length
-    bandwidth: float = 1.0e5        # Hz  system bandwidth B
-    noise_dbm_hz: float = -174.0    # dBm/Hz thermal noise PSD
-    noise_figure_db: float = 6.0    # dB  receiver noise figure
-    L_bits: float = 3.5e5           # bits packet size L
-    eta: float = 0.50               # energy harvesting efficiency
-    A_max: float = 30.0             # AoI cap (>= 30 so Fig. 4a d_t=12m drops without clipping)
+    # ---- [ARTIGO] ----------------------------------------------------------------
+    K: int = 3                      # pares de BSNs (Seção IV)
+    N: int = 16                     # elementos da STAR-RIS (Fig. 2; exemplo de MACs)
+    zeta_r: float = 0.45            # energy splitting, reflexão (Seção IV)
+    zeta_t: float = 0.55            # energy splitting, transmissão (Seção IV)
+    beta_min: float = 0.25          # coeficiente de reflexão mínimo (Seção IV)
+    beta_max: float = 0.80          # coeficiente de reflexão máximo (Seção IV)
+    delta_frac: float = 0.72        # delta_0 = 0.72 * tau (eq. 9e)
+    Bmax_r: float = 1.75e-3         # J, um dos três pares testados; AoI varia só 0.69% entre eles
+    Bmax_t: float = 1.60e-3         # J, idem
+    n_beta: int = 5                 # grade 5x5 de beta (Fig. 2, Seção IV)
 
-    # Propagation / geometry (STAR-RIS at origin, reflection x>0, transmission x<0)
-    pl0_db: float = -36.2           # dB path loss at 1 m (balances N=16/32/64 gaps & d_t=12m curve)
-    pl0_f_db: float = -23.0         # dB CE->BSN reference gain (matches EH ~ 4e-6..1.4e-5 J)
-    alpha_f: float = 2.0            # CE -> BSN path-loss exponent
-    alpha_g: float = 0.90           # BSN -> STAR-RIS path-loss exponent (keeps d_t=12m drops ~24->17)
-    alpha_h: float = 2.0            # STAR-RIS -> BR path-loss exponent
-    alpha_d: float = 2.70           # direct r_k -> BR path-loss exponent
-    rician_k_db: float = -3.0       # dB Rician K-factor (multipath diversity separates N=16 > 32 > 64)
-    d_r: float = 4.0                # m  reflection-zone BSN distance to STAR-RIS
-    d_t: float = 6.0                # m  transmission-zone BSN nominal distance to STAR-RIS
-    d_br: float = 8.0               # m  STAR-RIS -> BR distance
-    y_spacing: float = 2.0          # m  lateral spacing between pairs
-    ce_pos: tuple[float, float] = (1.5, 5.5)  # m  CE coordinates
+    # ---- [FIGURA] ----------------------------------------------------------------
+    # EH(0.18 W) ~5.9e-6 J na Fig. 4b só coincide com a curva d_t = 8 m da Fig. 4a;
+    # nesse ponto a AoI do PPO (~5.1, Fig. 4b) bate com a Fig. 3 (~5.2) e o texto (~5.0).
+    Pc: float = 0.18                # W, potência do CE (faixa do artigo: 0.10..0.26)
+    d_t: float = 8.0                # m, distância da zona t (faixa do artigo: 4, 8, 12)
 
-    # Energy consumption (active mode: E^c = E_sen + P_cir * delta_0 + E_sw)
-    E_sen: float = 3.8e-5           # J  sensing/processing energy (yields ~50-58% active outage, 0 overflow)
-    P_cir: float = 2.5e-5           # W  circuit power during backscatter
-    E_sw: float = 6.0e-6            # J  switching/control overhead
-    B0_frac: float = 0.03           # initial battery fraction of Bmax
-    B0_fixed_r: float | None = None # Optional fixed initial energy in J (for Bmax sweep)
-    B0_fixed_t: float | None = None # Optional fixed initial energy in J (for Bmax sweep)
+    # ---- [CALIBRADO] faixa física -> valor -----------------------------------------
+    tau: float = 3.9                # s  slot [1, 5]; ref. [7]: 2-5 s de colheita por ciclo
+    bandwidth: float = 1.0e5        # Hz banda [1e4, 1e6]; só L/(tau*B) e sigma2 importam
+    noise_dbm_hz: float = -174.0    # dBm/Hz ruído térmico kT a 290 K (constante física)
+    noise_figure_db: float = 7.1    # dB figura de ruído [3, 10]
+    L_bits: float = 3.0e4           # bits pacote [1e3, 5e4]; ref. [7]: 5 kbit
+    eta: float = 0.77               # eficiência de colheita [0.5, 0.8]; ref. [7]: 0.9
+    A_max: float = 30.0             # teto da AoI; precisa ser > 21.8 (pico da Fig. 4a)
 
-    # Episode & MDP configuration
-    T: int = 100                    # slots per episode
-    mdp_mode: str = "faithful"      # "faithful" (27K / 25K+4N) or "compact" (10K / 4N+6)
+    # Propagação e geometria (STAR-RIS na origem, reflexão x>0, transmissão x<0)
+    pl0_db: float = -30.4           # dB perda a 1 m [-40, -30] (espaço livre: 2.4 GHz a ~750 MHz)
+    pl0_f_db: float = -30.4         # dB idem para CE -> BSN (mesma portadora)
+    alpha_f: float = 2.0            # CE -> BSN [2.0, 2.5]
+    alpha_g: float = 2.37           # BSN -> STAR-RIS [2.0, 2.4]
+    alpha_h: float = 2.26           # STAR-RIS -> BR [2.0, 2.4]
+    alpha_d: float = 2.82           # direto r_k -> BR [2.7, 3.5]; ref. [7]: 3.67
+    rician_k_db: float = 0.4        # dB fator Rician [0, 10]
+    d_r: float = 2.3                # m  zona r até a STAR-RIS [2, 6]
+    d_br: float = 8.6               # m  STAR-RIS -> BR [5, 15]
+    y_spacing: float = 2.0          # m  espaçamento lateral entre pares (não calibrado)
+    ce_pos: tuple[float, float] = (-2.3, 7.3)  # m  CE: x [-3, 3], y [2, 10]
 
-    # Reward weights — Eq. (13): r = -wA*C_A + wS*U_S - wO*C_O - wF*C_F
+    # Consumo no modo ativo: E^c = E_sen + P_cir * delta_0 + E_sw  (~44 uJ)
+    E_sen: float = 3.8e-5           # J  sensoriamento/processamento [5e-6, 5e-5]
+    P_cir: float = 1.7e-6           # W  circuito de backscatter [1e-6, 5e-5]
+    E_sw: float = 1.5e-6            # J  chaveamento/controle [1e-6, 1e-5]
+    B0_frac: float = 0.03           # bateria inicial como fração de Bmax (artigo: "fixed")
+    B0_fixed_r: float | None = None # energia inicial fixa em J (estudo de B_max)
+    B0_fixed_t: float | None = None # idem
+
+    # Episódio e MDP
+    T: int = 100                    # slots por episódio (não publicado)
+    mdp_mode: str = "faithful"      # "faithful" = 27K / 25K+4N, como no artigo
+
+    # Pesos da recompensa, eq. (13): r = -wA*C_A + wS*U_S - wO*C_O - wF*C_F
+    # (o artigo nomeia os termos mas não publica os pesos)
     wA: float = 1.2
     wS: float = 0.9
     wO: float = 0.45
     wF: float = 0.25
+
+    # ---- ALÉM DO ARTIGO (desligado por padrão) ---------------------------------
+    # Opções que não existem no artigo; ficam aqui separadas para não afetar a
+    # replicação. mdp_mode="compact" (10K / 4N+6) também é desta categoria.
+    pc_range: tuple[float, float] | None = None  # sorteia Pc por ambiente no treino
 
     @property
     def sigma2(self) -> float:

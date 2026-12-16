@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Verify physical calibration of BackComEnv against all quantitative anchors in Haider et al. (IEEE WCL 2026):
-  1. Nominal point (Pc=0.20 W, K=3, N=16): Exhaustive AoI ~ 4.2-4.6, Random ~ 11-13, active-outage ~ 55-62%
-  2. B_max sweep {(1.75,1.60), (3.50,3.20), (7.00,6.40)} mJ: AoI variation < 1%, outage ~ 60%, overflow == 0
-  3. Fig. 4a: Pc in [0.10..0.26] W, d_t in {4, 8, 12} m -> d_t=12 m drops smoothly without saturating at A_max
-  4. Fig. 4b: Pc in [0.10..0.26] W, N in {16, 32, 64} -> clear separation between N=16, 32, 64
-  5. Fig. 4c: K in {3, 4, 5, 6} -> AoI increases with K; r_k < t_k; Exhaustive << Random
+"""Verify physical calibration of BackComEnv against the anchors of Haider et al. (IEEE WCL 2026).
+
+Anchors from the text (Section IV) and read from the figures (approximate):
+  1. Nominal point (Pc=0.18 W, d_t=8 m, K=3, N=16), Fig. 3: Random ~9.0, Exhaustive ~4.5,
+     PPO-AO ~4.7, PPO ~5.2. Fig. 4c: Exhaustive r_k ~4.5, t_k ~4.55 (zones nearly equal).
+     Fig. 4b: average EH ~5.9e-6 J at 0.18 W, linear in Pc.
+  2. B_max sweep {(1.75,1.60), (3.50,3.20), (7.00,6.40)} mJ, text: AoI 5.0014 / 4.9673 / 4.9907
+     (variation 0.69%), active outage ~60%, no battery overflow.
+  3. Fig. 4a (PPO, AoI of t_k): d_t=4 m 5.3->2.8, 8 m 8.6->3.6, 12 m 21.8->6.0 over Pc 0.10..0.26;
+     EH at 0.26 W: 1.12 / 0.92 / 0.74 e-5 J.
+  4. Fig. 4b (PPO, N=16): 8.7, 6.3, 5.1, 4.4, 3.8 over Pc; N=32/64 slightly lower.
+  5. Fig. 4c: Exhaustive ~4.5, 4.9, 5.0, 5.2 for K=3..6; Random 9.0 at K=3.
 """
 from __future__ import annotations
 
@@ -36,7 +42,8 @@ def main():
     # 1. Nominal point
     ex = eval_cfg(p0, policy_exhaustive, device=dev)
     rn = eval_cfg(p0, policy_random, device=dev)
-    print("\n[1] Nominal (Pc=0.20, K=3, N=16):")
+    print(f"\n[1] Nominal (Pc={p0.Pc}, d_t={p0.d_t}, K={p0.K}, N={p0.N})  "
+          "[paper: Random ~9.0, Exhaustive ~4.5, r~4.5 / t~4.55, EH ~5.9e-6 J, outage ~60%]:")
     print(f"  Exhaustive: AoI={ex['AoI']:.3f} (r={ex['AoI_zone'][0]:.2f}, t={ex['AoI_zone'][1]:.2f}) | EH={ex['EH']:.2e} J | outage={ex['outage']*100:.1f}% | overflow={ex['overflow_total']:.2e}")
     print(f"  Random    : AoI={rn['AoI']:.3f} (r={rn['AoI_zone'][0]:.2f}, t={rn['AoI_zone'][1]:.2f}) | EH={rn['EH']:.2e} J | outage={rn['outage']*100:.1f}% | overflow={rn['overflow_total']:.2e}")
 
