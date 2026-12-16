@@ -265,28 +265,54 @@ Os valores "antes" são do ambiente anterior medido no mesmo ponto nominal, exce
 - **B_max:** a variação de AoI entre os três pares é 0%; o artigo mede 0,69%, o que é compatível com ruído estatístico.
 - Um refinamento extra dando mais peso a d_t = 12 m e a N não melhorou o ajuste: dentro das faixas físicas, essas duas âncoras conflitam com as demais.
 
-### 8.4 Pipeline completo (`scripts/run_all.py`, 1 seed)
+### 8.4 Pipeline completo (`scripts/run_all.py --seeds 1 2 3`)
 
-Avaliação determinística no ponto nominal, comparada com as leituras da Fig. 3 do artigo:
+Avaliação determinística no ponto nominal (média ± desvio de 3 seeds de treino), comparada com as leituras da Fig. 3 do artigo:
 
 | Método | AoI | Artigo (Fig. 3) | Outage |
 |---|---|---|---|
 | Exhaustive | 4,70 | ≈ 4,5 | 57,6% |
-| PPO-AO | 4,78 | ≈ 4,7 | 56,9% |
-| HDRL-SAC | 5,00 | ≈ 5,2 a 5,3 | 57,6% |
-| HDRL-A2C | 5,05 | ≈ 5,6 | 58,1% |
-| **HDRL-PPO** | **5,06** | ≈ 5,2 | 59,1% |
-| HDRL-TD3 | 5,25 | ≈ 5,5 | 58,0% |
+| PPO-AO | 4,78 ± 0,00 | ≈ 4,7 | 56,9% |
+| HDRL-SAC | 5,00 ± 0,03 | ≈ 5,2 a 5,3 | 57,7% |
+| **HDRL-PPO** | **5,04 ± 0,01** | ≈ 5,2 | 59,0% |
+| HDRL-A2C | 5,09 ± 0,06 | ≈ 5,6 | 58,5% |
 | Random | 8,63 | ≈ 9,0 | 60,8% |
+| HDRL-TD3 | 10,01 ± 6,59 | ≈ 5,5 | 67,6% |
 
-- **Estudo de B_max (HDRL-PPO):** AoI 5,038 nos três pares (artigo: 5,0014 / 4,9673 / 4,9907); outage 59,1% (artigo: ~60%); overflow 0 (artigo: 0).
-- **Fig. 4b (HDRL-PPO, 0,10 W):** N = 16 / 32 / 64 dão 8,43 / 8,07 / 7,88 (artigo: ≈ 8,7 / 8,35 / 8,0). Com o PPO, que não alinha as fases perfeitamente, o efeito de N aparece na ordem certa.
-- **Fig. 4a (HDRL-PPO, AoI de t_k de 0,10 a 0,26 W):** d_t = 4 m: 6,1 → 2,9 (artigo 5,3 → 2,8); 8 m: 9,5 → 4,2 (artigo 8,6 → 3,6); 12 m: 15,7 → 6,7 (artigo 21,8 → 6,0).
+O TD3 é instável: o melhor AoI suavizado do treino foi 12,30, 6,06 e 5,66 nas seeds 1, 2 e 3. A seed 1 divergiu e foi interrompida pela trava de estabilidade; ela continua na média.
+
+O desvio mede só a variação do treino dos agentes, porque a seed do ambiente de treino é fixa. A variação real deve ser maior.
+
+- **Estudo de B_max (HDRL-PPO):** AoI 5,026 / 5,028 / 5,028 nos três pares (artigo: 5,0014 / 4,9673 / 4,9907); outage 58,9% (artigo: ~60%); overflow 0 (artigo: 0).
+- **Latência (Fig. 2, K = 3, N = 16):** PPO-AO ≈ 21× e Exhaustive ≈ 63× a latência do PPO (artigo: 6,34× e 92,78×). As razões dependem da implementação e do hardware, e mudam de uma medição para outra.
+
+**Fig. 4 (1 seed por ponto).** Nas Figs. 4a e 4b, cada ponto tem um HDRL-PPO treinado no seu próprio Pc. O sorteio de Pc no treino (`pc_range`) não está no artigo e só é usado com `--sweep-pc-range`.
+
+Fig. 4a, AoI de t_k de 0,10 a 0,26 W:
+
+| d_t | Nosso | Artigo |
+|---|---|---|
+| 4 m | 6,10 → 2,89 | ≈ 5,3 → 2,8 |
+| 8 m | 9,51 → 4,20 | ≈ 8,6 → 3,6 |
+| 12 m | 14,98 → 6,83 | ≈ 21,8 → 6,0 |
+
+Fig. 4b, AoI médio:
+
+| Pc (W) | 0,10 | 0,14 | 0,18 | 0,22 | 0,26 |
+|---|---|---|---|---|---|
+| N = 16 | 8,42 | 6,28 | 5,13 | 4,37 | 3,84 |
+| N = 16 (artigo) | ≈ 8,7 | ≈ 6,3 | ≈ 5,1 | ≈ 4,4 | ≈ 3,8 |
+| N = 32 | 7,96 | 6,01 | 4,96 | 4,25 | 3,74 |
+| N = 64 | 7,99 | 6,01 | 4,92 | 4,24 | 3,74 |
+
+Em 0,10 W o artigo tem ≈ 8,35 para N = 32 e ≈ 8,0 para N = 64. A proximidade da curva N = 16 é em parte esperada, porque ela foi usada na calibração.
+
 - **Fig. 4c:** Exhaustive 4,69 / 4,70 / 4,79 / 5,03 para K = 3 a 6 (artigo ≈ 4,5 / 4,9 / 5,0 / 5,2). O Random sobe de 8,6 para 10,4; no artigo ele pula de 9,0 para ≈ 13,5 a 14 a partir de K = 4.
-- **Latência (Fig. 2, K = 3, N = 16):** PPO-AO ≈ 16× e Exhaustive ≈ 48× a latência do PPO (artigo: 6,34× e 92,78×). As razões dependem da implementação e do hardware.
 
 **Diferenças que restam:**
-- Entre os métodos aprendidos, as diferenças ficaram menores que no artigo: o SAC e o A2C empatam com o PPO, e no artigo o PPO é o melhor deles.
-- A curva de d_t = 12 m é mais suave que a do artigo.
+- O PPO não é o melhor dos métodos aprendidos: o SAC fica um pouco à frente e o A2C logo atrás. No artigo, o PPO é o melhor deles.
+- O TD3 é instável e, mesmo nas seeds que convergem, fica acima do artigo.
+- No PPO, as zonas são menos equilibradas: r 4,56 e t 5,53 (artigo: ≈ 5,15 e 5,25).
+- Em d_t = 12 m e 0,10 W, a AoI é 15,0, contra ≈ 21,8 no artigo.
+- N = 64 praticamente empata com N = 32; no artigo, ainda há ganho.
 - O salto do Random a partir de K = 4 não aparece.
-- Tudo com 1 seed; os resultados com 3 seeds ainda não foram gerados.
