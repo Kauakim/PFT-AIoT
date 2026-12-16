@@ -112,6 +112,12 @@ def discover_seed_dirs(runs_root: Path, base_name: str, seeds: list[int] | None)
     return []
 
 
+def _same_range(a, b) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return len(a) == len(b) and all(abs(x - y) < 1e-6 for x, y in zip(a, b))
+
+
 def _params_compatible(ck_p: Params, target_p: Params) -> bool:
     """Check whether a saved checkpoint matches the active physical calibration."""
     return (
@@ -121,6 +127,8 @@ def _params_compatible(ck_p: Params, target_p: Params) -> bool:
         and abs(ck_p.pl0_db - target_p.pl0_db) < 1e-6
         and abs(ck_p.L_bits - target_p.L_bits) < 1.0
         and ck_p.mdp_mode == target_p.mdp_mode
+        and abs(ck_p.Pc - target_p.Pc) < 1e-6
+        and _same_range(ck_p.pc_range, target_p.pc_range)
     )
 
 
@@ -155,7 +163,7 @@ def ensure_sweep_ppo(
     if need_train and train_if_missing:
         print(
             f"  [sweep-train] {run_name} (K={params.K}, N={params.N}, d_t={params.d_t}, "
-            f"pc_range={params.pc_range or params.Pc}, iters={iters})...",
+            f"{f'pc_range={params.pc_range}' if params.pc_range else f'Pc={params.Pc}'}, iters={iters})...",
             flush=True,
         )
         env_s = BackComEnv(E=n_envs, params=params, seed=11, device=device)
@@ -212,6 +220,9 @@ def main() -> None:
     ap.add_argument("--train-fig4c", action="store_true",
                     help="Train dedicated HDRL-PPO checkpoints for Fig. 4c (K=4,5,6) only")
     ap.add_argument("--sweep-iters", type=int, default=100)
+    ap.add_argument("--sweep-pc-range", nargs=2, type=float, default=None, metavar=("PC_MIN", "PC_MAX"),
+                    help="BEYOND THE PAPER: Figs. 4a/4b use one PPO per curve, trained with Pc drawn from this "
+                         "range, instead of one PPO per Pc value (default)")
     ap.add_argument("--n-envs", type=int, default=config.get("N_ENVS", 256, int))
     ap.add_argument("--tag", default="", help="Optional suffix for output filenames")
     args = ap.parse_args()
@@ -426,39 +437,39 @@ def main() -> None:
         print("\n[Fig. 4: Running performance sweeps (4a, 4b, 4c)]")
         Pcs = [0.10, 0.14, 0.18, 0.22, 0.26]
 
-        # Fig. 4a: per-d_t HDRL-PPO trained with Pc in [0.10, 0.26] (fallback: Exhaustive)
-        f4a = {}
-        f4a_uses_ppo = True
-        for dt in [4.0, 8.0, 12.0]:
-            ag_dt = ensure_sweep_ppo(
-                f"sweep_ppo_dt{int(dt)}",
-                replace(p0, d_t=dt, pc_range=(0.10, 0.26)),
-                device=device,
-                train_if_missing=args.train_sweeps,
-                iters=args.sweep_iters,
-                n_envs=args.n_envs,
-            )
-            pol_dt = ag_dt.policy(deterministic=True) if ag_dt is not None else policy_exhaustive
-            if ag_dt is None:
-                f4a_uses_ppo = False
-            f4a[dt] = [eval_policy(replace(p0, Pc=P, d_t=dt), pol_dt, device=device, E=128, reps=1) for P in Pcs]
+        # Figs. 4a/4b: one HDRL-PPO per plotted point, each trained at its own fixed Pc
+        # (fallback: Exhaustive). `--sweep-pc-range` switches to a single agent per curve
+        # trained with randomized Pc, which is not in the paper.
+        sweep_range = tuple(args.sweep_pc_range) if args.sweep_pc_range else None
 
-        # Fig. 4b: per-N HDRL-PPO trained with Pc in [0.10, 0.26] (fallback: Exhaustive)
-        f4b = {}
-        f4b_uses_ppo = True
-        for N_val in [16, 32, 64]:
-            ag_n = ensure_sweep_ppo(
-                f"sweep_ppo_N{N_val}",
-                replace(p0, N=N_val, pc_range=(0.10, 0.26)),
-                device=device,
-                train_if_missing=args.train_sweeps,
-                iters=args.sweep_iters + (20 if N_val == 64 else 0),
-                n_envs=args.n_envs,
-            )
-            pol_n = ag_n.policy(deterministic=True) if ag_n is not None else policy_exhaustive
-            if ag_n is None:
-                f4b_uses_ppo = False
-            f4b[N_val] = [eval_policy(replace(p0, Pc=P, N=N_val), pol_n, device=device, E=128, reps=1) for P in Pcs]
+        def sweep_curve(p_curve: Params) -> tuple[list[dict], bool]:
+            """Evaluate one curve over `Pcs`; the bool tells whether every point used a PPO agent."""
+            base = f"sweep_ppo_dt{p_curve.d_t:g}_N{p_curve.N}"
+            iters = args.sweep_iters + (20 if p_curve.N == 64 else 0)
+            rows, all_ppo = [], True
+            for P in Pcs:
+                p_pt = replace(p_curve, Pc=P, pc_range=None)
+                if sweep_range:
+                    name, p_train = f"{base}_pcrange", replace(p_curve, pc_range=sweep_range)
+                else:
+                    name, p_train = f"{base}_Pc{P:.2f}", p_pt
+                ag = ensure_sweep_ppo(
+                    name, p_train, device=device, train_if_missing=args.train_sweeps,
+                    iters=iters, n_envs=args.n_envs,
+                )
+                all_ppo = all_ppo and ag is not None
+                pol = ag.policy(deterministic=True) if ag is not None else policy_exhaustive
+                rows.append(eval_policy(p_pt, pol, device=device, E=128, reps=1))
+            return rows, all_ppo
+
+        # (d_t=8, N=16) belongs to both figures and shares its checkpoints.
+        curves_a = {dt: sweep_curve(replace(p0, d_t=dt)) for dt in [4.0, 8.0, 12.0]}
+        f4a = {dt: rows for dt, (rows, _) in curves_a.items()}
+        f4a_uses_ppo = all(ok for _, ok in curves_a.values())
+
+        curves_b = {n: sweep_curve(replace(p0, N=n)) for n in [16, 32, 64]}
+        f4b = {n: rows for n, (rows, _) in curves_b.items()}
+        f4b_uses_ppo = all(ok for _, ok in curves_b.values())
 
         # Fig. 4c: Exhaustive, HDRL-PPO (per K in 3,4,5,6), and Random
         f4c = {}
@@ -484,6 +495,7 @@ def main() -> None:
             f4c[K_val] = entry
 
         results.update(
+            fig4_sweep_pc_range=list(sweep_range) if sweep_range else None,
             fig4a={"policy": "HDRL-PPO" if f4a_uses_ppo else "Exhaustive", "data": {str(k): v for k, v in f4a.items()}},
             fig4b={"policy": "HDRL-PPO" if f4b_uses_ppo else "Exhaustive", "data": {str(k): v for k, v in f4b.items()}},
             fig4c={str(k): v for k, v in f4c.items()},
