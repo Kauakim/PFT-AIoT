@@ -156,6 +156,7 @@ def ensure_sweep_ppo(
     iters: int,
     n_envs: int = 256,
     seed: int = 3,
+    env_seed: int = 11,
     checkpoint_every: int = 0,
 ):
     """Load or train a dedicated HDRL-PPO checkpoint for a Fig. 4 sweep point.
@@ -184,7 +185,7 @@ def ensure_sweep_ppo(
             f"{f'pc_range={params.pc_range}' if params.pc_range else f'Pc={params.Pc}'}, iters={iters})...",
             flush=True,
         )
-        env_s = BackComEnv(E=n_envs, params=params, seed=11, device=device)
+        env_s = BackComEnv(E=n_envs, params=params, seed=env_seed, device=device)
         ag_s = create_agent(
             "ppo", env_s, hidden=256, seed=seed, lr=3e-4, lr_llc=1.2e-3,
             epochs=4, minibatch=1024, sep_adv=True, llc_mix=0.25,
@@ -237,7 +238,11 @@ def main() -> None:
                     help="Train dedicated HDRL-PPO checkpoints for Fig. 4a (d_t), 4b (N), and 4c (K)")
     ap.add_argument("--train-fig4c", action="store_true",
                     help="Train dedicated HDRL-PPO checkpoints for Fig. 4c (K=4,5,6) only")
-    ap.add_argument("--sweep-iters", type=int, default=100)
+    ap.add_argument("--sweep-iters", type=int, default=160)
+    ap.add_argument("--sweep-seeds", nargs="+", type=int, default=[3],
+                    help="One or more seeds for Fig. 4 sweep checkpoints (default: [3]; single seed stays backward-compatible)")
+    ap.add_argument("--env-seed-base", type=int, default=config.get("ENV_SEED", 11, int),
+                    help="Base environment seed for multi-seed sweep training (env_seed_base + seed)")
     ap.add_argument("--sweep-pc-range", nargs=2, type=float, default=None, metavar=("PC_MIN", "PC_MAX"),
                     help="BEYOND THE PAPER: Figs. 4a/4b use one PPO per curve, trained with Pc drawn from this "
                          "range, instead of one PPO per Pc value (default)")
@@ -476,11 +481,26 @@ def main() -> None:
         # (fallback: Exhaustive). `--sweep-pc-range` switches to a single agent per curve
         # trained with randomized Pc, which is not in the paper.
         sweep_range = tuple(args.sweep_pc_range) if args.sweep_pc_range else None
+        sweep_seeds = list(args.sweep_seeds)
+        multi_sweep = len(sweep_seeds) > 1
+
+        def load_or_train_sweep_agents(base_name: str, p_train: Params, iters: int, train_flag: bool) -> list:
+            agents = []
+            for s in sweep_seeds:
+                name = f"{base_name}_s{s}" if multi_sweep else base_name
+                env_seed = args.env_seed_base + s if multi_sweep else args.env_seed_base
+                ag = ensure_sweep_ppo(
+                    name, p_train, device=device, train_if_missing=train_flag,
+                    iters=iters, n_envs=args.n_envs, seed=s, env_seed=env_seed,
+                )
+                if ag is not None:
+                    agents.append(ag)
+            return agents
 
         def sweep_curve(p_curve: Params) -> tuple[list[dict], bool]:
             """Evaluate one curve over `Pcs`; the bool tells whether every point used a PPO agent."""
             base = f"sweep_ppo_dt{p_curve.d_t:g}_N{p_curve.N}"
-            iters = args.sweep_iters + (20 if p_curve.N == 64 else 0)
+            iters = args.sweep_iters + (40 if p_curve.N == 64 else 0)
             rows, all_ppo = [], True
             for P in Pcs:
                 p_pt = replace(p_curve, Pc=P, pc_range=None)
@@ -488,13 +508,16 @@ def main() -> None:
                     name, p_train = f"{base}_pcrange", replace(p_curve, pc_range=sweep_range)
                 else:
                     name, p_train = f"{base}_Pc{P:.2f}", p_pt
-                ag = ensure_sweep_ppo(
-                    name, p_train, device=device, train_if_missing=args.train_sweeps,
-                    iters=iters, n_envs=args.n_envs,
-                )
-                all_ppo = all_ppo and ag is not None
-                pol = ag.policy(deterministic=True) if ag is not None else policy_exhaustive
-                rows.append(eval_policy(p_pt, pol, device=device, E=128, reps=1))
+                ags = load_or_train_sweep_agents(name, p_train, iters, args.train_sweeps)
+                if ags:
+                    ev_list = [
+                        eval_policy(p_pt, ag.policy(deterministic=True), device=device, E=128, reps=1, seed=100 + i)
+                        for i, ag in enumerate(ags)
+                    ]
+                    rows.append(aggregate_seed_evals(ev_list))
+                else:
+                    all_ppo = False
+                    rows.append(aggregate_seed_evals([eval_policy(p_pt, policy_exhaustive, device=device, E=128, reps=1)]))
             return rows, all_ppo
 
         # (d_t=8, N=16) belongs to both figures and shares its checkpoints.
@@ -511,26 +534,30 @@ def main() -> None:
         for K_val in [3, 4, 5, 6]:
             pk = replace(p0, K=K_val)
             entry = {
-                "Exhaustive": eval_policy(pk, policy_exhaustive, device=device, E=128, reps=1),
-                "Random": eval_policy(pk, policy_random, device=device, E=128, reps=1),
+                "Exhaustive": aggregate_seed_evals([eval_policy(pk, policy_exhaustive, device=device, E=128, reps=1)]),
+                "Random": aggregate_seed_evals([eval_policy(pk, policy_random, device=device, E=128, reps=1)]),
             }
             if K_val == p0.K and "hdrl_ppo" in agent_groups:
-                ag_k = agent_groups["hdrl_ppo"][0][0]
+                ags_k = [ag for ag, _, _ in agent_groups["hdrl_ppo"]]
             else:
-                ag_k = ensure_sweep_ppo(
+                k_iters = args.sweep_iters + (20 if K_val >= 4 else 0)
+                ags_k = load_or_train_sweep_agents(
                     f"sweep_ppo_K{K_val}",
                     pk,
-                    device=device,
-                    train_if_missing=(args.train_sweeps or args.train_fig4c),
-                    iters=args.sweep_iters,
-                    n_envs=args.n_envs,
+                    k_iters,
+                    args.train_sweeps or args.train_fig4c,
                 )
-            if ag_k is not None:
-                entry["PPO"] = eval_policy(pk, ag_k.policy(deterministic=True), device=device, E=128, reps=1)
+            if ags_k:
+                ev_k = [
+                    eval_policy(pk, ag.policy(deterministic=True), device=device, E=128, reps=1, seed=100 + i)
+                    for i, ag in enumerate(ags_k)
+                ]
+                entry["PPO"] = aggregate_seed_evals(ev_k)
             f4c[K_val] = entry
 
         results.update(
             fig4_sweep_pc_range=list(sweep_range) if sweep_range else None,
+            fig4_sweep_seeds=sweep_seeds,
             fig4a={"policy": "HDRL-PPO" if f4a_uses_ppo else "Exhaustive", "data": {str(k): v for k, v in f4a.items()}},
             fig4b={"policy": "HDRL-PPO" if f4b_uses_ppo else "Exhaustive", "data": {str(k): v for k, v in f4b.items()}},
             fig4c={str(k): v for k, v in f4c.items()},
@@ -542,7 +569,11 @@ def main() -> None:
         ax2 = ax.twinx()
         src_a = "PPO" if f4a_uses_ppo else "Exh"
         for dt, c, mk in zip([4.0, 8.0, 12.0], ["#1f77b4", "#ff7f0e", "#d62728"], ["o", "s", "^"]):
-            ax.plot(Pcs, [r["AoI_zone"][1] for r in f4a[dt]], color=c, marker=mk, ms=4, label=f"d_t={dt:g}m (AoI t_k)")
+            ys = np.array([r["AoI_zone"][1] for r in f4a[dt]])
+            yerrs = np.array([r.get("AoI_zone_std", [0.0, 0.0])[1] for r in f4a[dt]])
+            ax.plot(Pcs, ys, color=c, marker=mk, ms=4, label=f"d_t={dt:g}m (AoI t_k)")
+            if np.any(yerrs > 0):
+                ax.fill_between(Pcs, ys - yerrs, ys + yerrs, color=c, alpha=0.16)
             ax2.plot(Pcs, [r["EH"] for r in f4a[dt]], color=c, ls=":", marker=mk, ms=3.5, alpha=0.8)
         ax.set_xlabel("Transmit power, Pc (W)")
         ax.set_ylabel("Age of information (t_k)")
@@ -556,7 +587,15 @@ def main() -> None:
         src_b = "PPO" if f4b_uses_ppo else "Exh"
         w = 0.0085
         for i, N in enumerate([16, 32, 64]):
-            ax.bar(np.array(Pcs) + (i - 1) * w, [r["AoI"] for r in f4b[N]], w, label=f"AoI, N={N}")
+            yerrs = [r.get("AoI_std", 0.0) for r in f4b[N]]
+            ax.bar(
+                np.array(Pcs) + (i - 1) * w,
+                [r["AoI"] for r in f4b[N]],
+                w,
+                yerr=yerrs if any(e > 0 for e in yerrs) else None,
+                capsize=2,
+                label=f"AoI, N={N}",
+            )
         ax2.plot(Pcs, [r["EH"] for r in f4b[16]], "k-o", ms=4, lw=1.4, label="Average EH")
         ax.set_xlabel("Transmit power, Pc (W)")
         ax.set_ylabel("Average AoI")
@@ -571,10 +610,18 @@ def main() -> None:
         has_ppo = all("PPO" in f4c[k] for k in Ks)
         if has_ppo:
             bw = 0.18
+            ppo_t_err = [f4c[k]["PPO"].get("AoI_zone_std", [0.0, 0.0])[1] for k in Ks]
+            ppo_r_err = [f4c[k]["PPO"].get("AoI_zone_std", [0.0, 0.0])[0] for k in Ks]
             ax.bar(x - 1.5 * bw, [f4c[k]["Exhaustive"]["AoI_zone"][1] for k in Ks], bw, label="Exhaustive - t_k")
             ax.bar(x - 0.5 * bw, [f4c[k]["Exhaustive"]["AoI_zone"][0] for k in Ks], bw, label="Exhaustive - r_k")
-            ax.bar(x + 0.5 * bw, [f4c[k]["PPO"]["AoI_zone"][1] for k in Ks], bw, label="PPO - t_k")
-            ax.bar(x + 1.5 * bw, [f4c[k]["PPO"]["AoI_zone"][0] for k in Ks], bw, label="PPO - r_k")
+            ax.bar(
+                x + 0.5 * bw, [f4c[k]["PPO"]["AoI_zone"][1] for k in Ks], bw,
+                yerr=ppo_t_err if any(e > 0 for e in ppo_t_err) else None, capsize=2, label="PPO - t_k",
+            )
+            ax.bar(
+                x + 1.5 * bw, [f4c[k]["PPO"]["AoI_zone"][0] for k in Ks], bw,
+                yerr=ppo_r_err if any(e > 0 for e in ppo_r_err) else None, capsize=2, label="PPO - r_k",
+            )
         else:
             bw = 0.25
             ax.bar(x - 0.5 * bw, [f4c[k]["Exhaustive"]["AoI_zone"][1] for k in Ks], bw, label="Exhaustive - t_k")

@@ -91,3 +91,20 @@ def test_agent_train_checkpoint_and_resume(algo: str, tmp_path: Path):
     )
     assert res2["last_iter"] == 4
     assert len(res2["hist"]) == 5
+
+
+def test_td3_noise_decay_and_update_counter_persistence(tmp_path: Path):
+    p = Params(K=3, N=16, T=10, mdp_mode="faithful")
+    env = BackComEnv(E=8, params=p, seed=0, device="cpu")
+    ag = create_agent(
+        "td3", env, hidden=64, seed=1,
+        batch_size=16, buffer_size=1000, warmup_steps=16, updates_per_iter=3,
+        expl_noise=0.25, expl_noise_final=0.05,
+    )
+    rdir = tmp_path / "td3_persist"
+    ag.train(iters=3, run_dir=rdir, log_every=0, save_every=0, stop=StopConfig(enabled=False))
+    assert math.isclose(ag._cur_expl_noise, 0.05, abs_tol=1e-6)
+    assert ag._upd_count == 9
+    ag2, _, _ = load_checkpoint(rdir / "checkpoint_last.pt", env=env, device="cpu", load_optimizers=True)
+    assert ag2._upd_count == 9
+    assert math.isclose(ag2._cur_expl_noise, 0.05, abs_tol=1e-6)

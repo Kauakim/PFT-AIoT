@@ -418,19 +418,21 @@ class HDRLTD3Agent(_BaseOffPolicyHDRL):
         env: BackComEnv,
         hidden: int = 256,
         seed: int = 0,
-        lr: float = 8e-4,
+        lr: float = 3e-4,
         gamma: float = 0.95,
         gamma_llc: float = 0.0,
         tau: float = 0.005,
         batch_size: int = 512,
         buffer_size: int = 250_000,
-        warmup_steps: int = 2000,
-        updates_per_iter: int = 96,
+        warmup_steps: int = 10_000,
+        updates_per_iter: int = 64,
         llc_mix: float = 0.08,
-        expl_noise: float = 0.20,
+        expl_noise: float = 0.22,
+        expl_noise_final: float = 0.08,
         policy_noise: float = 0.18,
         noise_clip: float = 0.35,
         policy_delay: int = 2,
+        action_reg: float = 1e-3,
         T: int | None = None,
     ) -> None:
         super().__init__(
@@ -439,9 +441,12 @@ class HDRLTD3Agent(_BaseOffPolicyHDRL):
             updates_per_iter=updates_per_iter, llc_mix=llc_mix, T=T,
         )
         self.expl_noise = float(expl_noise)
+        self.expl_noise_final = float(expl_noise_final)
+        self._cur_expl_noise = self.expl_noise
         self.policy_noise = float(policy_noise)
         self.noise_clip = float(noise_clip)
         self.policy_delay = int(policy_delay)
+        self.action_reg = float(action_reg)
         self._upd_count = 0
 
         self.piH = DeterministicActor(env.s_dim, self.hdim, hidden=self.hidden).to(self.device)
@@ -454,10 +459,11 @@ class HDRLTD3Agent(_BaseOffPolicyHDRL):
         self.QL = PeriodicPhaseTwinQCritic(self.llc_cue_dim, self.ldim, hidden=self.hidden).to(self.device)
         self.QL_targ = copy.deepcopy(self.QL).to(self.device)
 
+        # Keep LLC LR balanced with HLC LR for deterministic TD3 stability (no entropy term).
         self.opt_piH = torch.optim.Adam(self.piH.parameters(), lr=self.lr0)
         self.opt_QH = torch.optim.Adam(self.QH.parameters(), lr=self.lr0)
-        self.opt_piL = torch.optim.Adam(self.piL.parameters(), lr=self.lr0 * 1.5)
-        self.opt_QL = torch.optim.Adam(self.QL.parameters(), lr=self.lr0 * 1.5)
+        self.opt_piL = torch.optim.Adam(self.piL.parameters(), lr=self.lr0)
+        self.opt_QL = torch.optim.Adam(self.QL.parameters(), lr=self.lr0)
 
     def get_config(self) -> dict[str, Any]:
         return {
@@ -466,6 +472,7 @@ class HDRLTD3Agent(_BaseOffPolicyHDRL):
             "batch_size": self.batch_size, "buffer_size": self.buffer_size,
             "warmup_steps": self.warmup_steps, "updates_per_iter": self.updates_per_iter,
             "llc_mix": self.llc_mix, "expl_noise": self.expl_noise,
+            "expl_noise_final": self.expl_noise_final, "action_reg": self.action_reg,
             "policy_noise": self.policy_noise, "noise_clip": self.noise_clip,
             "policy_delay": self.policy_delay, "T": self.T,
         }
@@ -476,6 +483,8 @@ class HDRLTD3Agent(_BaseOffPolicyHDRL):
             "QH": self.QH.state_dict(), "QH_targ": self.QH_targ.state_dict(),
             "piL": self.piL.state_dict(), "piL_targ": self.piL_targ.state_dict(),
             "QL": self.QL.state_dict(), "QL_targ": self.QL_targ.state_dict(),
+            "upd_count": self._upd_count,
+            "cur_expl_noise": self._cur_expl_noise,
         }
 
     def load_model_state_dict(self, state: dict[str, Any]) -> None:
@@ -487,6 +496,8 @@ class HDRLTD3Agent(_BaseOffPolicyHDRL):
         self.piL_targ.load_state_dict(state["piL_targ"])
         self.QL.load_state_dict(state["QL"])
         self.QL_targ.load_state_dict(state["QL_targ"])
+        self._upd_count = int(state.get("upd_count", 0))
+        self._cur_expl_noise = float(state.get("cur_expl_noise", self.expl_noise))
 
     def optim_state_dict(self) -> dict[str, Any]:
         return {
@@ -503,12 +514,12 @@ class HDRLTD3Agent(_BaseOffPolicyHDRL):
     def _sample_actions(self, s: torch.Tensor, explore: bool) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         aH = self.piH(s)
         if explore:
-            aH = (aH + self.expl_noise * torch.randn_like(aH)).clamp(-1.0, 1.0)
+            aH = (aH + self._cur_expl_noise * torch.randn_like(aH)).clamp(-1.0, 1.0)
         k, beta, beta_all = self._decode_hlc(aH)
         oL = self.env.llc_obs(k, beta, beta_all=beta_all)
         aL = self.piL(oL)
         if explore:
-            aL = (aL + self.expl_noise * torch.randn_like(aL)).clamp(-1.0, 1.0)
+            aL = (aL + self._cur_expl_noise * torch.randn_like(aL)).clamp(-1.0, 1.0)
         return aH, oL, aL
 
     @torch.inference_mode()
@@ -540,7 +551,7 @@ class HDRLTD3Agent(_BaseOffPolicyHDRL):
                 y = rew
 
         q1, q2 = critic(obs, act)
-        q_loss = F.mse_loss(q1, y) + F.mse_loss(q2, y)
+        q_loss = F.smooth_l1_loss(q1, y, beta=1.0) + F.smooth_l1_loss(q2, y, beta=1.0)
         opt_q.zero_grad(set_to_none=True)
         q_loss.backward()
         nn.utils.clip_grad_norm_(critic.parameters(), 1.0)
@@ -548,7 +559,9 @@ class HDRLTD3Agent(_BaseOffPolicyHDRL):
 
         pi_loss_t = torch.zeros((), device=obs.device, dtype=obs.dtype)
         if update_actor:
-            pi_loss = -critic.q1_only(obs, actor(obs)).mean()
+            pi_act = actor(obs)
+            # Mild quadratic penalty guards tanh/softmax against dead saturation at +/-1.
+            pi_loss = -critic.q1_only(obs, pi_act).mean() + self.action_reg * pi_act.pow(2).mean()
             opt_pi.zero_grad(set_to_none=True)
             pi_loss.backward()
             nn.utils.clip_grad_norm_(actor.parameters(), 1.0)
@@ -561,13 +574,12 @@ class HDRLTD3Agent(_BaseOffPolicyHDRL):
         return q_loss.detach(), pi_loss_t
 
     def train_iteration(self, it: int, total_iters: int, lr_final_frac: float) -> dict[str, float]:
-        frac = 1.0 - (1.0 - lr_final_frac) * it / max(total_iters - 1, 1)
-        for opt in (self.opt_piH, self.opt_QH):
+        prog = it / max(total_iters - 1, 1)
+        frac = 1.0 - (1.0 - lr_final_frac) * prog
+        self._cur_expl_noise = self.expl_noise + (self.expl_noise_final - self.expl_noise) * prog
+        for opt in (self.opt_piH, self.opt_QH, self.opt_piL, self.opt_QL):
             for pg in opt.param_groups:
                 pg["lr"] = self.lr0 * frac
-        for opt in (self.opt_piL, self.opt_QL):
-            for pg in opt.param_groups:
-                pg["lr"] = self.lr0 * 1.5 * frac
 
         stats = self._collect_episode_to_buffer()
         z = lambda: torch.zeros((), device=self.device, dtype=torch.float32)

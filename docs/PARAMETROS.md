@@ -276,10 +276,10 @@ Avaliação determinística no ponto nominal (`Pc = 0,18 W`, `d_t = 8 m`, `K = 3
 | HDRL-SAC | 5,036 ± 0,049 | 5,062 ± 0,046 | ≈ 5,2 a 5,3 | 57,8% | 4,48 / 5,60 | 0,628 |
 | **HDRL-PPO** | **5,037 ± 0,025** | **5,080 ± 0,024** | ≈ 5,2 | **58,9%** | **4,55 / 5,53** | **0,768** |
 | HDRL-A2C | 5,060 ± 0,015 | 5,108 ± 0,003 | ≈ 5,6 | 58,4% | 4,47 / 5,65 | 0,708 |
-| HDRL-TD3 | 5,127 ± 0,037 | 5,415 ± 0,046 | ≈ 5,5 | 57,8% | 4,49 / 5,77 | 0,624 |
+| HDRL-TD3 | 5,836 ± 0,379 | 5,980 ± 0,451 | ≈ 5,5 | 57,8% | 4,46 / 7,21 | 0,547 |
 | Random | 8,633 | — | ≈ 9,0 | 60,8% | 5,36 / 11,91 | 0,427 |
 
-Melhor AoI suavizado de treino (`best_smooth`) nas seeds 1 / 2 / 3 — todas convergiram sem divergência nesta rodada: `hdrl_ppo` 5,076 / 5,097 / 5,112; `ppo_ao` 4,796 / 4,801 / 4,805; `hdrl_sac` 5,088 / 5,043 / 5,104; `hdrl_a2c` 5,116 / 5,098 / 5,121; `hdrl_td3` 5,382 / 5,516 / 5,441. Embora o TD3 tenha convergido nas 3 seeds aqui, no PR #3 (sem mudança de código em `off_policy.py`) a seed 1 divergiu na iteração 75 (`10,01 ± 6,59`), indicando sensibilidade ao não-determinismo de GPU/CUDA.
+Melhor AoI suavizado de treino (`best_smooth`) nas seeds 1 / 2 / 3 — todas convergiram sem divergência: `hdrl_ppo` 5,076 / 5,097 / 5,112; `ppo_ao` 4,796 / 4,801 / 4,805; `hdrl_sac` 5,088 / 5,043 / 5,104; `hdrl_a2c` 5,116 / 5,098 / 5,121; `hdrl_td3` **6,063 / 5,722 / 5,686** (após o endurecimento em `off_policy.py`, revalidado com `ENV_SEED` 12/13/14, `--off-lr 3e-4`, `--off-warmup 10000` e `OFF_UPDATES_PER_ITER=32` do `.env`). A seed 1 recuperou do pico inicial (`it 20: 12,445`) sem divergir, mas `3e-4` com apenas 32 updates/iteração deixou o TD3 ainda descendo em `it 119` (`s2`: 5,65; `s3`: 5,58); antes do ajuste de LR, havia chegado a `5,127 ± 0,037` com `ENV_SEED=11` fixa.
 
 O desvio mede só a variação do treino dos agentes, porque a seed do ambiente de treino (`ENV_SEED=11`) é fixa. A variação real deve ser maior.
 

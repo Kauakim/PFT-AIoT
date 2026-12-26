@@ -42,6 +42,7 @@ def main() -> None:
     ap.add_argument("--iters", type=int, default=120)
     ap.add_argument("--n-envs", type=int, default=config.get("N_ENVS", 256, int))
     ap.add_argument("--seeds", nargs="+", type=int, default=[3])
+    ap.add_argument("--env-seed-base", type=int, default=config.get("ENV_SEED", 11, int))
     ap.add_argument("--device", default=config.get("DEVICE", "auto", str))
     args = ap.parse_args()
 
@@ -59,7 +60,7 @@ def main() -> None:
             rname = f"{key}_s{s}" if len(args.seeds) > 1 else key
             rdir = config.run_dir(rname)
             p = config.make_params(mdp_mode=cfg["mdp_mode"])
-            env = BackComEnv(E=args.n_envs, params=p, seed=11 + s, device=device)
+            env = BackComEnv(E=args.n_envs, params=p, seed=args.env_seed_base + s, device=device)
             ag = create_agent(
                 "ppo",
                 env,

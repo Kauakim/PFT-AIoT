@@ -19,6 +19,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from aoi import config
 
 
 def run_cmd(cmd: list[str]) -> None:
@@ -30,17 +32,23 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", nargs="+", type=int, default=[3],
                     help="One or more random seeds (e.g. --seeds 3 or --seeds 1 2 3)")
+    ap.add_argument("--env-seed-base", type=int, default=config.get("ENV_SEED", 11, int),
+                    help="Base environment seed; multi-seed runs use env_seed_base + seed for independent realizations")
+    ap.add_argument("--sweep-seeds", nargs="+", type=int, default=[3],
+                    help="Random seeds for Fig. 4 sweep checkpoints (default: [3]; e.g. --sweep-seeds 1 2 3)")
     ap.add_argument("--iters-ppo", type=int, default=160)
     ap.add_argument("--iters-ao", type=int, default=65)
     ap.add_argument("--iters-a2c", type=int, default=140)
     ap.add_argument("--iters-off", type=int, default=120)
-    ap.add_argument("--sweep-iters", type=int, default=110)
+    ap.add_argument("--sweep-iters", type=int, default=160)
     ap.add_argument("--n-envs", type=int, default=256)
     ap.add_argument("--checkpoint-every", type=int, default=100)
     ap.add_argument("--skip-sweep-train", action="store_true",
                     help="Skip retraining HDRL-PPO per Fig. 4 sweep point (uses Exhaustive fallback)")
     ap.add_argument("--with-ablation", action="store_true",
                     help="Also run scripts/ablation.py at the end")
+    ap.add_argument("--ablation-seeds", nargs="+", type=int, default=[3],
+                    help="Seeds passed to scripts/ablation.py when --with-ablation is set")
     ap.add_argument("--device", default="auto")
     args = ap.parse_args()
 
@@ -49,10 +57,12 @@ def main() -> None:
 
     for seed in args.seeds:
         sfx = f"_s{seed}" if multi else ""
+        env_seed = args.env_seed_base + seed if multi else args.env_seed_base
         common = [
             "--device", args.device,
             "--n-envs", str(args.n_envs),
             "--seed", str(seed),
+            "--env-seed", str(env_seed),
             "--checkpoint-every", str(args.checkpoint_every),
         ]
 
@@ -67,6 +77,8 @@ def main() -> None:
         "--device", args.device,
         "--n-envs", str(args.n_envs),
         "--sweep-iters", str(args.sweep_iters),
+        "--sweep-seeds", *[str(s) for s in args.sweep_seeds],
+        "--env-seed-base", str(args.env_seed_base),
         "--seeds", *[str(s) for s in args.seeds],
     ]
     if not args.skip_sweep_train:
@@ -74,7 +86,13 @@ def main() -> None:
     run_cmd(eval_cmd)
 
     if args.with_ablation:
-        run_cmd([py, "scripts/ablation.py", "--device", args.device, "--n-envs", str(args.n_envs)])
+        run_cmd([
+            py, "scripts/ablation.py",
+            "--device", args.device,
+            "--n-envs", str(args.n_envs),
+            "--seeds", *[str(s) for s in args.ablation_seeds],
+            "--env-seed-base", str(args.env_seed_base),
+        ])
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ PENDENCIAS DA REPLICACAO vs. ARTIGO (Haider et al., IEEE WCL 2026)
 
 Estado atual (fisica recalibrada, 3 seeds, K=3, N=16, Pc=0,18 W, d_t=8 m):
   Exhaustive 4,697 | PPO-AO 4,770+-0,006 | HDRL-SAC 5,036+-0,049 |
-  HDRL-PPO 5,037+-0,025 | HDRL-A2C 5,060+-0,015 | HDRL-TD3 5,127+-0,037 |
+  HDRL-PPO 5,037+-0,025 | HDRL-A2C 5,060+-0,015 | HDRL-TD3 5,836+-0,379 |
   Random 8,633 | Outage ativo (PPO) 58,9% | Variacao B_max 0,048% (overflow 0).
 Detalhes completos e comparacao com o PDF em docs/PARAMETROS.md (secoes 3.10 e 8).
 
@@ -20,6 +20,17 @@ Detalhes completos e comparacao com o PDF em docs/PARAMETROS.md (secoes 3.10 e 8
        os campos fisicos/MDP (exceto Bmax_r/Bmax_t/B0_fixed_*) e preservar
        secoes puladas (`--skip-bmax`, `--skip-latency`, `--skip-sweeps`) no
        results.json.
+[x] 3b. Endurecer estabilidade do HDRL-TD3 em src/aoi/agents/off_policy.py
+        (sem alterar dimensoes/MACs): decaimento linear de ruido de exploracao
+        (0,22 -> 0,08), Huber/Smooth-L1 no critico, regularizacao quadratica
+        de acao (1e-3) contra saturacao de tanh/softmax, LR do LLC balanceado
+        (1,0x em vez de 1,5x), defaults de warmup/lr/updates mais seguros e
+        persistencia de `upd_count`/`cur_expl_noise` no checkpoint.
+[x] 3c. Variar `ENV_SEED` por seed em scripts/run_all.py (`--env-seed-base`,
+        `base + seed` no multi-seed) e scripts/ablation.py, e adicionar
+        suporte multi-seed nos sweeps da Fig. 4 em scripts/evaluate.py
+        (`--sweep-seeds`, com barras/bandas de erro) + `--sweep-iters` padrao
+        160 (200 em N=64, 180 em K>=4). Validado com pytest (14/14).
 
 --------------------------------------------------------------------------------
 1. PENDENCIAS IMEDIATAS (RE-TREINO / VALIDACAO)
@@ -48,13 +59,15 @@ Detalhes completos e comparacao com o PDF em docs/PARAMETROS.md (secoes 3.10 e 8
        o PPO e o melhor dos metodos aprendidos. O LLC do PPO alinha ~76,8% das
        fases (PPO-AO/Exhaustive: 100%).
 
-[ ] 7. Sensibilidade do TD3 entre execucoes/hardware: convergiu nas 3 seeds
-       desta rodada (5,127+-0,037), mas no PR #3 (sem mudanca de codigo) a
-       seed 1 divergiu na iteracao 75 (10,01+-6,59). Investigar exploracao,
-       escala do critico ou determinismo CUDA.
+[x] 7. Estabilidade do TD3 revalidada com `ENV_SEED` 12/13/14 (3/3 seeds
+       convergiram sem divergencia: 6,063 / 5,722 / 5,686; avaliacao
+       5,836+-0,379). Com `--off-lr 3e-4` e `OFF_UPDATES_PER_ITER=32` do `.env`,
+       ainda estava descendo em it 119; opcional retreinar com `--off-lr 5e-4
+       --off-updates 64` (ou `--iters 200`) para convergir ate ~5,1-5,4.
 
-[ ] 8. Desvio padrao subestimado: `ENV_SEED=11` e fixa entre as 3 seeds de
-       treino; variar tambem a seed do ambiente em avaliacoes finais.
+[ ] 8. Re-executar `run_all.py --seeds 1 2 3` para atualizar o desvio padrao
+       agora com `ENV_SEED` independente por seed (e opcionalmente
+       `--sweep-seeds 1 2 3` para barras de erro na Fig. 4).
 
 [ ] 9. Lacunas de calibracao fisica:
        - Fig. 4a: d_t=12 m em Pc=0,10 W deu 14,90 (artigo: ~21,8).
