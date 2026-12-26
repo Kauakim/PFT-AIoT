@@ -265,54 +265,57 @@ Os valores "antes" são do ambiente anterior medido no mesmo ponto nominal, exce
 - **B_max:** a variação de AoI entre os três pares é 0%; o artigo mede 0,69%, o que é compatível com ruído estatístico.
 - Um refinamento extra dando mais peso a d_t = 12 m e a N não melhorou o ajuste: dentro das faixas físicas, essas duas âncoras conflitam com as demais.
 
-### 8.4 Pipeline completo (`scripts/run_all.py --seeds 1 2 3`)
+### 8.4 Pipeline completo (`scripts/run_all.py --seeds 1 2 3 --with-ablation`)
 
-Avaliação determinística no ponto nominal (média ± desvio de 3 seeds de treino), comparada com as leituras da Fig. 3 do artigo:
+Avaliação determinística no ponto nominal (`Pc = 0,18 W`, `d_t = 8 m`, `K = 3`, `N = 16`; média ± desvio de 3 seeds de treino), comparada com as leituras da Fig. 3 do artigo:
 
-| Método | AoI | Artigo (Fig. 3) | Outage |
-|---|---|---|---|
-| Exhaustive | 4,70 | ≈ 4,5 | 57,6% |
-| PPO-AO | 4,78 ± 0,00 | ≈ 4,7 | 56,9% |
-| HDRL-SAC | 5,00 ± 0,03 | ≈ 5,2 a 5,3 | 57,7% |
-| **HDRL-PPO** | **5,04 ± 0,01** | ≈ 5,2 | 59,0% |
-| HDRL-A2C | 5,09 ± 0,06 | ≈ 5,6 | 58,5% |
-| Random | 8,63 | ≈ 9,0 | 60,8% |
-| HDRL-TD3 | 10,01 ± 6,59 | ≈ 5,5 | 67,6% |
+| Método | AoI (det.) | AoI (estoc.) | Artigo (Fig. 3) | Outage | Zonas `r_k / t_k` | Align |
+|---|---:|---:|---:|---:|---:|---:|
+| Exhaustive | 4,697 | — | ≈ 4,5 | 57,6% | 4,42 / 4,97 | 1,000 |
+| PPO-AO | 4,770 ± 0,006 | 4,803 ± 0,002 | ≈ 4,7 | 56,9% | 4,41 / 5,13 | 1,000 |
+| HDRL-SAC | 5,036 ± 0,049 | 5,062 ± 0,046 | ≈ 5,2 a 5,3 | 57,8% | 4,48 / 5,60 | 0,628 |
+| **HDRL-PPO** | **5,037 ± 0,025** | **5,080 ± 0,024** | ≈ 5,2 | **58,9%** | **4,55 / 5,53** | **0,768** |
+| HDRL-A2C | 5,060 ± 0,015 | 5,108 ± 0,003 | ≈ 5,6 | 58,4% | 4,47 / 5,65 | 0,708 |
+| HDRL-TD3 | 5,127 ± 0,037 | 5,415 ± 0,046 | ≈ 5,5 | 57,8% | 4,49 / 5,77 | 0,624 |
+| Random | 8,633 | — | ≈ 9,0 | 60,8% | 5,36 / 11,91 | 0,427 |
 
-O TD3 é instável: o melhor AoI suavizado do treino foi 12,30, 6,06 e 5,66 nas seeds 1, 2 e 3. A seed 1 divergiu e foi interrompida pela trava de estabilidade; ela continua na média.
+Melhor AoI suavizado de treino (`best_smooth`) nas seeds 1 / 2 / 3 — todas convergiram sem divergência nesta rodada: `hdrl_ppo` 5,076 / 5,097 / 5,112; `ppo_ao` 4,796 / 4,801 / 4,805; `hdrl_sac` 5,088 / 5,043 / 5,104; `hdrl_a2c` 5,116 / 5,098 / 5,121; `hdrl_td3` 5,382 / 5,516 / 5,441. Embora o TD3 tenha convergido nas 3 seeds aqui, no PR #3 (sem mudança de código em `off_policy.py`) a seed 1 divergiu na iteração 75 (`10,01 ± 6,59`), indicando sensibilidade ao não-determinismo de GPU/CUDA.
 
-O desvio mede só a variação do treino dos agentes, porque a seed do ambiente de treino é fixa. A variação real deve ser maior.
+O desvio mede só a variação do treino dos agentes, porque a seed do ambiente de treino (`ENV_SEED=11`) é fixa. A variação real deve ser maior.
 
-- **Estudo de B_max (HDRL-PPO):** AoI 5,026 / 5,028 / 5,028 nos três pares (artigo: 5,0014 / 4,9673 / 4,9907); outage 58,9% (artigo: ~60%); overflow 0 (artigo: 0).
-- **Latência (Fig. 2, K = 3, N = 16):** PPO-AO ≈ 21× e Exhaustive ≈ 63× a latência do PPO (artigo: 6,34× e 92,78×). As razões dependem da implementação e do hardware, e mudam de uma medição para outra.
+- **Estudo de B_max (HDRL-PPO, energia inicial fixa):** AoI **4,9913 / 4,9937 / 4,9920** para `(1,75; 1,60)`, `(3,50; 3,20)` e `(7,00; 6,40)` mJ — variação máxima **0,048%** (artigo: 5,0014 / 4,9673 / 4,9907, variação **0,69%**); outage **58,8%** (artigo: ~60%); overflow **0** (artigo: 0).
+- **Latência (Fig. 2, K = 3, N = 16, CPU):** PPO 0,925 ms, A2C 0,998 ms, SAC 0,860 ms, TD3 0,899 ms, Random 0,097 ms, PPO-AO 19,574 ms (**21,2×** PPO) e Exhaustive 59,051 ms (**63,8×** PPO). Artigo: 6,34× e 92,78×. As razões dependem da implementação e do hardware.
+- **Ablação (Fig. 5, extra nosso, 1 seed, física recalibrada):** `Proposed Full (27K + SepAdv + Mix)` **5,086** (`r 4,60 / t 5,57`, align 0,754, outage 59,3%) < `Compact State Legacy (10K / 4N+6)` 5,133 (+0,9%, align 0,725) < `w/o Dense Phase Mix (llc_mix=1.0)` 5,617 (+10,4%, align 0,551) < `w/o Separate LLC Adv (sep_adv=0)` 5,756 (+13,2%, align 0,517).
 
 **Fig. 4 (1 seed por ponto).** Nas Figs. 4a e 4b, cada ponto tem um HDRL-PPO treinado no seu próprio Pc. O sorteio de Pc no treino (`pc_range`) não está no artigo e só é usado com `--sweep-pc-range`.
 
-Fig. 4a, AoI de t_k de 0,10 a 0,26 W:
+Fig. 4a, AoI de `t_k` de 0,10 a 0,26 W:
 
-| d_t | Nosso | Artigo |
-|---|---|---|
-| 4 m | 6,10 → 2,89 | ≈ 5,3 → 2,8 |
-| 8 m | 9,51 → 4,20 | ≈ 8,6 → 3,6 |
-| 12 m | 14,98 → 6,83 | ≈ 21,8 → 6,0 |
+| d_t | 0,10 | 0,14 | 0,18 | 0,22 | 0,26 | Artigo (0,10 → 0,26) |
+|---|---:|---:|---:|---:|---:|---:|
+| 4 m | 6,10 | 4,63 | 3,83 | 3,28 | 2,88 | ≈ 5,3 → 2,8 |
+| 8 m | 9,36 | 7,07 | 5,63 | 4,82 | 4,21 | ≈ 8,6 → 3,6 |
+| 12 m | 14,90 | 11,39 | 9,32 | 7,87 | 6,84 | ≈ 21,8 → 6,0 |
 
 Fig. 4b, AoI médio:
 
 | Pc (W) | 0,10 | 0,14 | 0,18 | 0,22 | 0,26 |
-|---|---|---|---|---|---|
-| N = 16 | 8,42 | 6,28 | 5,13 | 4,37 | 3,84 |
+|---|---:|---:|---:|---:|---:|
+| N = 16 | 8,35 | 6,31 | 5,10 | 4,38 | 3,84 |
 | N = 16 (artigo) | ≈ 8,7 | ≈ 6,3 | ≈ 5,1 | ≈ 4,4 | ≈ 3,8 |
-| N = 32 | 7,96 | 6,01 | 4,96 | 4,25 | 3,74 |
-| N = 64 | 7,99 | 6,01 | 4,92 | 4,24 | 3,74 |
+| N = 32 | 8,00 | 6,05 | 4,94 | 4,26 | 3,75 |
+| N = 64 | 8,03 | 6,01 | 4,86 | 4,21 | 3,72 |
 
-Em 0,10 W o artigo tem ≈ 8,35 para N = 32 e ≈ 8,0 para N = 64. A proximidade da curva N = 16 é em parte esperada, porque ela foi usada na calibração.
+Em `N = 64, Pc = 0,18 W`, o re-treino com 200 iterações baixou a AoI de 5,10 para **4,86** (`align` 0,41), eliminando o blip e deixando `N = 16 > N = 32 > N = 64` monotônico de 0,14 a 0,26 W. Em 0,10 W o artigo tem ≈ 8,35 para N = 32 e ≈ 8,0 para N = 64 (nosso `N = 64` em 0,10 W parou em `best_iter = 129/129`, praticamente empatado com `N = 32`: 8,03 vs 8,00). A proximidade da curva N = 16 é em parte esperada, porque ela foi usada na calibração.
 
-- **Fig. 4c:** Exhaustive 4,69 / 4,70 / 4,79 / 5,03 para K = 3 a 6 (artigo ≈ 4,5 / 4,9 / 5,0 / 5,2). O Random sobe de 8,6 para 10,4; no artigo ele pula de 9,0 para ≈ 13,5 a 14 a partir de K = 4.
+- **Fig. 4c (`K = 3..6`):** Exhaustive **4,69 / 4,70 / 4,80 / 5,03** (artigo ≈ 4,5 / 4,9 / 5,0 / 5,2); PPO **5,04 / 5,25\* / 5,13 / 5,44\*** (`r_k`: 4,55 / 4,62 / 4,66 / 4,99; `t_k`: 5,53 / 5,88 / 5,60 / 5,90) — com `K = 5` retreinado por 180 iterações (`best_iter = 168/179`), caiu de 5,19 para **5,13** (`align` 0,75), evidenciando que a inversão `K = 4 > K = 5` vinha de subtreino em `K = 4` (\* `K = 4` e `K = 6` ainda estão em 110 iterações, ambos com `best_iter = 109/109`). Random **8,64 / 8,95 / 9,58 / 10,38** (no artigo ele pula de 9,0 para ≈ 13,5 a 14 a partir de K = 4).
 
 **Diferenças que restam:**
-- O PPO não é o melhor dos métodos aprendidos: o SAC fica um pouco à frente e o A2C logo atrás. No artigo, o PPO é o melhor deles.
-- O TD3 é instável e, mesmo nas seeds que convergem, fica acima do artigo.
-- No PPO, as zonas são menos equilibradas: r 4,56 e t 5,53 (artigo: ≈ 5,15 e 5,25).
-- Em d_t = 12 m e 0,10 W, a AoI é 15,0, contra ≈ 21,8 no artigo.
-- N = 64 praticamente empata com N = 32; no artigo, ainda há ganho.
-- O salto do Random a partir de K = 4 não aparece.
+- O HDRL-SAC (5,036) e o HDRL-PPO (5,037) ficam praticamente empatados no ponto nominal; no artigo, o PPO é o melhor dos métodos aprendidos.
+- O TD3 ainda é sensível ao não-determinismo de GPU/CUDA (convergiu nas 3 seeds aqui, mas divergiu na seed 1 no PR #3 sem mudança de código).
+- No PPO, as zonas são menos equilibradas: `r_k` 4,55 e `t_k` 5,53 (artigo: ≈ 5,15 e 5,25).
+- Em `d_t = 12 m` e `Pc = 0,10 W`, a AoI é 14,90, contra ≈ 21,8 no artigo.
+- `N = 64` fica próximo de `N = 32` (especialmente em `Pc = 0,10 W`, 8,03 vs 8,00, ainda com 130 iterações); no artigo, ainda há ganho claro.
+- Na Fig. 4c, `K = 4` e `K = 6` estão subtreinados (`109/109`), gerando `K = 4` (5,25) acima de `K = 5` (5,13).
+- O salto do Random a partir de `K = 4` não aparece (10,38 vs ≈ 13,5–14).
+- `ENV_SEED=11` fixa entre as 3 seeds subestima o desvio padrão real do ambiente.

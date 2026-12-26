@@ -112,24 +112,40 @@ def discover_seed_dirs(runs_root: Path, base_name: str, seeds: list[int] | None)
     return []
 
 
-def _same_range(a, b) -> bool:
-    if a is None or b is None:
-        return a is None and b is None
-    return len(a) == len(b) and all(abs(x - y) < 1e-6 for x, y in zip(a, b))
+_COMPAT_IGNORE_KEYS = {"Bmax_r", "Bmax_t", "B0_fixed_r", "B0_fixed_t"}
+
+
+def _values_equal(a, b) -> bool:
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a is b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return bool(np.isclose(a, b, rtol=1e-6, atol=1e-12))
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_values_equal(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def _params_diff(ck_p: Params, target_p: Params) -> list[str]:
+    """Return sorted parameter keys that differ between checkpoint and target Params."""
+    d_ck = ck_p.to_dict()
+    d_tg = target_p.to_dict()
+    keys = set(d_ck) | set(d_tg)
+    return sorted(
+        k
+        for k in keys
+        if k not in _COMPAT_IGNORE_KEYS and not _values_equal(d_ck.get(k), d_tg.get(k))
+    )
 
 
 def _params_compatible(ck_p: Params, target_p: Params) -> bool:
-    """Check whether a saved checkpoint matches the active physical calibration."""
-    return (
-        ck_p.K == target_p.K
-        and ck_p.N == target_p.N
-        and abs(ck_p.d_t - target_p.d_t) < 1e-6
-        and abs(ck_p.pl0_db - target_p.pl0_db) < 1e-6
-        and abs(ck_p.L_bits - target_p.L_bits) < 1.0
-        and ck_p.mdp_mode == target_p.mdp_mode
-        and abs(ck_p.Pc - target_p.Pc) < 1e-6
-        and _same_range(ck_p.pc_range, target_p.pc_range)
-    )
+    """Check whether a saved checkpoint matches the active physical/MDP calibration."""
+    return len(_params_diff(ck_p, target_p)) == 0
+
+
+def _format_diff_keys(keys: list[str], limit: int = 8) -> str:
+    if len(keys) <= limit:
+        return ", ".join(keys)
+    return ", ".join(keys[:limit]) + f" (+{len(keys) - limit} more)"
 
 
 def ensure_sweep_ppo(
@@ -151,13 +167,15 @@ def ensure_sweep_ppo(
     need_train = not ck.exists()
     if ck.exists():
         ag_loaded, ck_p, _ = load_checkpoint(ck, device=device)
-        if _params_compatible(ck_p, params):
+        diffs = _params_diff(ck_p, params)
+        if not diffs:
             return ag_loaded
+        diff_str = _format_diff_keys(diffs)
         if train_if_missing:
-            print(f"  [sweep-retrain] {run_name} has outdated Params; retraining...", flush=True)
+            print(f"  [sweep-retrain] {run_name} differs in [{diff_str}]; retraining...", flush=True)
             need_train = True
         else:
-            print(f"  [warn] {run_name} Params differ from current env; ignoring stale checkpoint.", flush=True)
+            print(f"  [warn] {run_name} differs in [{diff_str}]; ignoring stale checkpoint.", flush=True)
             return None
 
     if need_train and train_if_missing:
@@ -247,10 +265,11 @@ def main() -> None:
         for rdir in sdirs:
             ck = rdir / "checkpoint_best.pt"
             ag, ck_params, t_state = load_checkpoint(ck, device=device)
-            if not _params_compatible(ck_params, p0):
+            diffs = _params_diff(ck_params, p0)
+            if diffs:
                 print(
-                    f"  [warn] '{rdir.name}' was trained with older Params (d_t={ck_params.d_t}, "
-                    f"pl0={ck_params.pl0_db}); re-run `scripts/run_all.py` to refresh!",
+                    f"  [warn] '{rdir.name}' was trained with different Params "
+                    f"[{_format_diff_keys(diffs)}]; re-run `scripts/run_all.py` to refresh!",
                     flush=True,
                 )
             agent_groups.setdefault(name, []).append((ag, p0, rdir.name))
@@ -283,7 +302,23 @@ def main() -> None:
             f"{v['EH']:9.2e} | {v['outage']*100:5.1f}% | {v['align']:5.2f}"
         )
 
+    results_path = res / "metrics" / f"results{sfx}.json"
+    prev_results: dict = {}
+    if (args.skip_bmax or args.skip_latency or args.skip_sweeps) and results_path.exists():
+        try:
+            prev_results = json.loads(results_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"  [warn] could not read existing {results_path.name} to preserve skipped sections: {exc}")
+
     results: dict = {"device": str(device), "table": table, "train": summaries}
+    if args.skip_bmax and "bmax_sensitivity" in prev_results:
+        results["bmax_sensitivity"] = prev_results["bmax_sensitivity"]
+    if args.skip_latency and "latency_ms" in prev_results:
+        results["latency_ms"] = prev_results["latency_ms"]
+    if args.skip_sweeps:
+        for k in ("fig4_sweep_pc_range", "fig4a", "fig4b", "fig4c"):
+            if k in prev_results:
+                results[k] = prev_results[k]
 
     # Fig. 3: Convergence across all DRL algorithms + Random + Exhaustive
     fig, ax = plt.subplots(figsize=(6.6, 4.1))
@@ -558,7 +593,7 @@ def main() -> None:
         fig.savefig(res / "figures" / f"fig4_sweeps{sfx}.png", dpi=180)
         plt.close(fig)
 
-    (res / "metrics" / f"results{sfx}.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+    results_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
     print(f"\nSaved metrics and figures under {res}")
 
 

@@ -1,78 +1,81 @@
 PENDENCIAS DA REPLICACAO vs. ARTIGO (Haider et al., IEEE WCL 2026)
 ================================================================================
 
---------------------------------------------------------------------------------
-0. AVISO DE CONFIANCA: Ancoras numericas NAO verificadas contra o PDF
---------------------------------------------------------------------------------
-A leitura do PDF falhou na primeira analise (arquivo nao aceito pela
-ferramenta); o texto so foi extraido depois, com pypdf (5 paginas). Varios
-numeros usados para calibrar o ambiente foram atribuidos ao artigo sem
-verificacao e podem ter vindo do README/TODO antigos:
-  - outage ativo ~60% e overflow = 0 nos tres pares de B_max
-  - AoI do HDRL-PPO ~5,0; Exhaustive ~4,3; PPO-AO ~4,6
-  - curva de d_t = 12 m comecando perto de 26 e caindo ate ~15
-  - razoes de latencia 6,34x (PPO-AO) e 92,78x (Exhaustive) vs PPO
-  - variacao de AoI com B_max de 0,69%
-  - dimensoes 27K / 25K+4N e 197.888 MACs (vieram do TODO antigo)
-  - Fig. 1 do artigo e o desenho do cenario, nao um grafico de resultados
-Conclusao: a calibracao atual (Params em src/aoi/env.py) pode estar ajustada a
-alvos errados. Nada abaixo deve ser tratado como "reproducao fiel" ate (1).
-
-[x] 1. Conferir cada ancora numerica e cada dimensao contra o texto extraido do
-       PDF (pypdf), corrigir o que divergir e recalibrar Params.
-       Feito: ver docs/PARAMETROS.md (secoes 3.10 e 8). Ponto nominal do artigo
-       inferido das figuras: Pc = 0,18 W, d_t = 8 m. Nesse ponto: Random 8,6,
-       HDRL-PPO 5,10, PPO-AO 4,80, Exhaustive 4,69, outage 59%.
+Estado atual (fisica recalibrada, 3 seeds, K=3, N=16, Pc=0,18 W, d_t=8 m):
+  Exhaustive 4,697 | PPO-AO 4,770+-0,006 | HDRL-SAC 5,036+-0,049 |
+  HDRL-PPO 5,037+-0,025 | HDRL-A2C 5,060+-0,015 | HDRL-TD3 5,127+-0,037 |
+  Random 8,633 | Outage ativo (PPO) 58,9% | Variacao B_max 0,048% (overflow 0).
+Detalhes completos e comparacao com o PDF em docs/PARAMETROS.md (secoes 3.10 e 8).
 
 --------------------------------------------------------------------------------
-1. PROBLEMAS ABERTOS NOS RESULTADOS ATUAIS
+0. CONCLUIDO RECENTEMENTE
 --------------------------------------------------------------------------------
-Tabela ANTERIOR a recalibracao (3 seeds, K=3, N=16, Pc=0,2 W): Exhaustive 5,42 | PPO-AO 5,64 |
-HDRL-PPO 7,70 | SAC 9,54 | A2C 9,72 | TD3 12,62 | Random 14,65.
-
-[ ] 2. HDRL-PPO ainda longe do PPO-AO/Exhaustive (7,70 vs 5,64/5,42).
-       O LLC alinha so ~73% das fases (PPO-AO e Exhaustive: 100%). Gargalo e
-       o aprendizado do LLC; 160 iteracoes provavelmente nao bastam. Testar
-       mais iteracoes e/ou ajustes de LR, entropia e llc_mix.
-
-[ ] 3. Ablacao contradiz a hipotese de que o estado "fiel" ajuda:
-       Compact 10K (7,20) venceu Proposed Full 27K (8,34), em 120 iteracoes e
-       1 seed. 27K e 25K+4N sao exigencia de fidelidade ao artigo, nao ganho
-       de desempenho. Repetir a ablacao com mais iteracoes e varias seeds
-       (--seeds 1 2 3) antes de concluir qualquer coisa.
-       Observado: sem vantagem separada do LLC (11,93) e sem mistura densa de
-       fase (10,94) pioram bastante; esses dois componentes parecem
-       importantes.
-
-[ ] 4. SAC e TD3 continuam acima do A2C; no artigo ficam abaixo. TD3 e
-       instavel no inicio (AoI chegou a ~22 na seed 1, outage 88%) e a
-       variancia entre seeds e alta (TD3 +-0,91; SAC +-0,49). Investigar
-       exploracao do TD3, escala do critico e mais iteracoes.
-
-[ ] 5. Fig. 4b: N=64 aparece pior que N=32 (e N=16 nao e o pior em todos os
-       Pc), o oposto do esperado. Fig. 4c: barras do PPO em t_k bem acima do
-       Exhaustive. Causa provavel: PPO por ponto treinado so 110 iteracoes
-       (130 em N=64), sem convergir, e LLC maior (4N) aprende mais devagar.
-       As curvas da Fig. 4 NAO sao conclusivas ate treinar por mais tempo.
-
-[ ] 6. Latencia (Fig. 2): PPO-AO e Exhaustive sao medidos com busca sem cache
-       e sem GPU; a ordem (Random < PPO ~ A2C ~ SAC ~ TD3 < PPO-AO <
-       Exhaustive) faz sentido, mas as razoes absolutas nao foram comparadas
-       com as do artigo (depende do item 1).
+[x] 1. Conferir ancoras numericas e dimensoes contra o texto do PDF (pypdf) e
+       recalibrar Params em src/aoi/env.py (docs/PARAMETROS.md, secoes 3.10 e 8).
+[x] 2. Re-executar pipeline de 3 seeds e ablacao (fig5_ablation.png /
+       ablation.json) na fisica recalibrada (1 seed na ablacao):
+       Proposed Full (5,086) < Compact 10K (5,133, +0,9%) < w/o Dense Phase
+       Mix (5,617, +10,4%) < w/o Separate LLC Adv (5,756, +13,2%).
+[x] 3. Endurecer `_params_compatible` em scripts/evaluate.py para comparar todos
+       os campos fisicos/MDP (exceto Bmax_r/Bmax_t/B0_fixed_*) e preservar
+       secoes puladas (`--skip-bmax`, `--skip-latency`, `--skip-sweeps`) no
+       results.json.
 
 --------------------------------------------------------------------------------
-2. LIMITACOES CONHECIDAS
+1. PENDENCIAS IMEDIATAS (RE-TREINO / VALIDACAO)
 --------------------------------------------------------------------------------
-- Parametros fisicos, pesos da recompensa e hiperparametros marcados ASSUMED
-  em env.py sao escolhas nossas; so tendencias e ordem sao comparaveis.
-- Canais i.i.d. entre slots; SIC perfeito; CSI sem erro de estimacao.
+[x] 4. Retreinar os 2 pontos inicialmente apontados da Fig. 4 e atualizar
+       fig4_sweeps.png / results.json (confirmado que `latency_ms` e
+       `bmax_sensitivity` foram preservados):
+       - `sweep_ppo_dt8_N64_Pc0.18` (200 it): 5,10 -> 4,862 (corrigido;
+         N=16 > N=32 > N=64 de 0,14 a 0,26 W).
+       - `sweep_ppo_K5` (180 it): 5,19 -> 5,132 (best_iter 168/179, align 0,75).
+
+[ ] 4b. Opcional: retreinar os pontos da Fig. 4 que ainda pararam na ultima
+        iteracao (subtreinados), especialmente `sweep_ppo_K4` (109/109, explica
+        K=4 = 5,249 > K=5 = 5,132), `sweep_ppo_K6` (109/109, 5,444) e
+        `sweep_ppo_dt8_N64_Pc0.10` (129/129, 8,034 vs N=32 = 8,000).
+        (Nota: pastas antigas de `pc_range` em results/runs/ nao sao mais
+        usadas no modo padrao da Fig. 4; limpar se desejado.)
+
+[ ] 5. Re-executar a ablacao com varias seeds (`--seeds 1 2 3`) se formos
+       reportar intervalo de confianca na Fig. 5 (hoje e 1 seed).
+
+--------------------------------------------------------------------------------
+2. DIVERGENCIAS RESTANTES vs. ARTIGO
+--------------------------------------------------------------------------------
+[ ] 6. Empate HDRL-SAC (5,036) vs HDRL-PPO (5,037) no ponto nominal: no artigo
+       o PPO e o melhor dos metodos aprendidos. O LLC do PPO alinha ~76,8% das
+       fases (PPO-AO/Exhaustive: 100%).
+
+[ ] 7. Sensibilidade do TD3 entre execucoes/hardware: convergiu nas 3 seeds
+       desta rodada (5,127+-0,037), mas no PR #3 (sem mudanca de codigo) a
+       seed 1 divergiu na iteracao 75 (10,01+-6,59). Investigar exploracao,
+       escala do critico ou determinismo CUDA.
+
+[ ] 8. Desvio padrao subestimado: `ENV_SEED=11` e fixa entre as 3 seeds de
+       treino; variar tambem a seed do ambiente em avaliacoes finais.
+
+[ ] 9. Lacunas de calibracao fisica:
+       - Fig. 4a: d_t=12 m em Pc=0,10 W deu 14,90 (artigo: ~21,8).
+       - Fig. 4b: N=64 praticamente empata com N=32 (artigo: ainda ha ganho).
+       - Fig. 4c: salto do Random a partir de K=4 nao aparece (10,38 vs ~13,5-14).
+       - Equilibrio de zonas no PPO: r_k=4,55 e t_k=5,53 (artigo: ~5,15 e 5,25).
+
+[ ] 10. Latencia (Fig. 2, CPU, K=3, N=16): razoes atuais PPO-AO 21,2x e
+        Exhaustive 63,8x vs PPO (artigo: 6,34x e 92,78x). Diferenca esperada
+        por implementacao/hardware; documentar se necessario.
+
+--------------------------------------------------------------------------------
+3. REFERENCIAS E EXTENSOES FUTURAS
+--------------------------------------------------------------------------------
+[ ] 11. Opcional: baixar Ref. [4] (Basharat et al., IEEE TWC 2024) no IEEE
+        Xplore (acesso INATEL) para conferir ruido, banda, distancias e fading.
+
+- Limitacoes conhecidas: parametros fisicos, pesos da recompensa e
+  hiperparametros marcados [CALIBRADO] em env.py sao escolhas nossas; canais
+  i.i.d. entre slots; SIC perfeito; CSI sem erro de estimacao.
 - Fig. 5 (ablacao) e extra nosso, nao existe no artigo.
-
---------------------------------------------------------------------------------
-3. EXTENSOES FUTURAS (Fora do escopo da replicacao)
---------------------------------------------------------------------------------
-- Dispositivos Ambient IoT 3GPP (Device 1, 2a, 2b), EH nao-linear com
-  saturacao, correlacao temporal de canal e SIC/CSI imperfeitos.
-- Opcional: gerar um diagrama do cenario (equivalente a Fig. 1 do artigo).
-</Content>
-</invoke>
+- Extensoes futuras (fora do escopo da replicacao): Ambient IoT 3GPP (Device 1,
+  2a, 2b), EH nao-linear com saturacao, correlacao temporal de canal, SIC/CSI
+  imperfeitos e diagrama do cenario (equivalente a Fig. 1 do artigo).
